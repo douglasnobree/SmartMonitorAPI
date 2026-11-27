@@ -23,31 +23,39 @@ class ConsumoRepository:
 
     def buscar_historico_diario(self, sensor_id: str) -> pd.DataFrame:
         """Busca o histórico diário (45 dias incluindo hoje) agregado por sensor."""
-        from django.core.cache import cache
         hoje = _local_today()
-        cache_key = f"consumo:diario:{sensor_id}:{hoje:%Y-%m-%d}"
-        
-        if (cached := cache.get(cache_key)) is not None:
-            return cached
-
         inicio = hoje - pd.Timedelta(days=44)
         fim_exclusivo = hoje + pd.Timedelta(days=1)
 
         query = text(
             """
-            SELECT DATE(data_leitura) AS Data, SUM(valor) AS Consumo
-            FROM SensorData
-            WHERE sensor_id = :sensor_id
-              AND data_leitura >= :inicio
-              AND data_leitura < :fim
-            GROUP BY DATE(data_leitura)
+            SELECT Data, SUM(Consumo) AS Consumo
+            FROM (
+                SELECT DATE(data_leitura) AS Data, SUM(valor) AS Consumo
+                FROM SensorData
+                WHERE sensor_id = :sensor_id
+                  AND data_leitura >= :inicio AND data_leitura < :fim
+                GROUP BY DATE(data_leitura)
+                UNION ALL
+                SELECT DATE(data) AS Data, SUM(delta) AS Consumo
+                FROM consumption_redistribution_movements
+                WHERE sensor_id = :sensor_id AND active = true
+                  AND data >= :inicio AND data < :fim
+                GROUP BY DATE(data)
+                UNION ALL
+                SELECT DATE(data) AS Data, SUM(delta) AS Consumo
+                FROM data_maintenance_movements
+                WHERE sensor_id = :sensor_id AND active = true
+                  AND data >= :inicio AND data < :fim
+                GROUP BY DATE(data)
+            ) AS corrected_consumption
+            GROUP BY Data
             ORDER BY Data ASC
             """
         )
         params = {"sensor_id": sensor_id, "inicio": inicio.to_pydatetime(), "fim": fim_exclusivo.to_pydatetime()}
-        df = self._carregar_dataframe(query, params)
-        cache.set(cache_key, df, timeout=300)
-        return df
+        # Read adjustments on every request so applying or reverting is visible immediately.
+        return self._carregar_dataframe(query, params)
 
     def buscar_historico_relatorio_diario(self, unidade_id: int, data_inicio, data_fim, dias_historico: int = 45) -> pd.DataFrame:
         """Busca dados diarios da unidade incluindo contexto anterior ao periodo solicitado."""
