@@ -18,6 +18,10 @@ from appSM.api.views import (
     V2DadosBandas,
     ClassificacaoPH,
     V2ClassificationRange,
+    V2IpdEtaMonthlyView,
+    V2IpdGlobalMonthlyView,
+    V2IpdEtaAnnualView,
+    V2IpdGlobalAnnualView,
 )
 
 
@@ -55,6 +59,10 @@ urlpatterns = [
     path('v2/statistic/data', V2DadosBandas.as_view(), name='v2-dados-bandas'),
     path('v2/classification/history', V2ClassificationHistory.as_view(), name='v2-classification-history'),
     path('v2/classification/range', V2ClassificationRange.as_view(), name='v2-classification-range'),
+    path('ipd/eta/monthly', V2IpdEtaMonthlyView.as_view(), name='ipd-eta-monthly'),
+    path('ipd/global/monthly', V2IpdGlobalMonthlyView.as_view(), name='ipd-global-monthly'),
+    path('ipd/eta/annual', V2IpdEtaAnnualView.as_view(), name='ipd-eta-annual'),
+    path('ipd/global/annual', V2IpdGlobalAnnualView.as_view(), name='ipd-global-annual'),
 
     
     # Rota de classificação de pH

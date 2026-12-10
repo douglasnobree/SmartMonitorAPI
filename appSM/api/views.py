@@ -12,11 +12,21 @@ from rest_framework.exceptions import ParseError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
-from appSM.api.serializers import V2ClassificationHistorySerializer, V2DailySerializer, V2MonthlySerializer, V2ClassificationRangeSerializer
+from appSM.api.serializers import (
+    V2ClassificationHistorySerializer,
+    V2DailySerializer,
+    V2MonthlySerializer,
+    V2ClassificationRangeSerializer,
+    V2IpdEtaMonthlySerializer,
+    V2IpdGlobalMonthlySerializer,
+    V2IpdEtaAnnualSerializer,
+    V2IpdGlobalAnnualSerializer,
+)
 from appSM.application.predicao_use_case import PredicaoUseCase
 from appSM.application.estatistica_use_case import EstatisticaUseCase
 from appSM.application.historico_use_case import HistoricoUseCase
 from appSM.application.range_use_case import RangeUseCase
+from appSM.application.ipd_use_case import IpdUseCase
 from appSM.application.exceptions import ConsumoNaoEncontrado, DispositivoNaoEncontrado
 from appSM.services.ph_classification_service import PHClassificationService
 from appSM.api.serializers import V2PeriodPredictionSerializer
@@ -499,3 +509,103 @@ class V2ClassificationRange(_V2BaseView):
                 exc,
             )
             return JsonResponse({"error": "Erro interno."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+class _IpdBaseView(_V2BaseView):
+    """Base compartilhada para os endpoints v2 de IPD (MM3 Indireta)."""
+
+    def _execute(self, request, runner):
+        validated_data, error_response = self._validate_payload(request)
+        if error_response is not None:
+            return error_response
+        payload_json = json.dumps(validated_data, ensure_ascii=False, default=str)
+        logger.info(
+            "[IPD_API] event=request_received route=%s payload=%s",
+            request.path,
+            payload_json,
+        )
+        try:
+            result = runner(IpdUseCase(), validated_data)
+            logger.info(
+                "[IPD_API] event=request_completed route=%s status=200 payload=%s mm3_projection=%s",
+                request.path,
+                payload_json,
+                json.dumps(result, ensure_ascii=False, default=str),
+            )
+            return JsonResponse(result, status=status.HTTP_200_OK)
+        except (ConsumoNaoEncontrado, DispositivoNaoEncontrado) as exc:
+            logger.warning(
+                "[IPD_API] event=request_failed route=%s status=404 payload=%s error=%s",
+                request.path,
+                payload_json,
+                exc,
+            )
+            return JsonResponse({"error": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except ValueError as exc:
+            logger.warning(
+                "[IPD_API] event=request_failed route=%s status=422 payload=%s error=%s",
+                request.path,
+                payload_json,
+                exc,
+            )
+            return JsonResponse({"error": str(exc)}, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+        except Exception as exc:
+            logger.exception(
+                "[IPD_API] event=request_failed route=%s status=500 payload=%s error=%s",
+                request.path,
+                payload_json,
+                exc,
+            )
+            return JsonResponse({"error": "Erro interno."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+class V2IpdEtaMonthlyView(_IpdBaseView):
+    serializer_class = V2IpdEtaMonthlySerializer
+
+    @swagger_auto_schema(operation_summary="[v2] Projeção mensal de IPD por ETA", request_body=V2IpdEtaMonthlySerializer)
+    def post(self, request):
+        return self._execute(
+            request,
+            lambda uc, data: uc.mensal_eta(sensor_id=data["sensor_id"], reference_month=data["reference_month"]),
+        )
+
+
+class V2IpdGlobalMonthlyView(_IpdBaseView):
+    serializer_class = V2IpdGlobalMonthlySerializer
+
+    @swagger_auto_schema(operation_summary="[v2] Projeção mensal de IPD Global", request_body=V2IpdGlobalMonthlySerializer)
+    def post(self, request):
+        return self._execute(
+            request,
+            lambda uc, data: uc.mensal_global(
+                unidade_id=data["unidade_id"],
+                reference_month=data["reference_month"],
+                recurso_id=data.get("recurso_id", 1),
+            ),
+        )
+
+
+class V2IpdEtaAnnualView(_IpdBaseView):
+    serializer_class = V2IpdEtaAnnualSerializer
+
+    @swagger_auto_schema(operation_summary="[v2] Consolidação/projeção anual de IPD por ETA", request_body=V2IpdEtaAnnualSerializer)
+    def post(self, request):
+        return self._execute(
+            request,
+            lambda uc, data: uc.anual_eta(sensor_id=data["sensor_id"], year=data["year"]),
+        )
+
+
+class V2IpdGlobalAnnualView(_IpdBaseView):
+    serializer_class = V2IpdGlobalAnnualSerializer
+
+    @swagger_auto_schema(operation_summary="[v2] Consolidação/projeção anual de IPD Global", request_body=V2IpdGlobalAnnualSerializer)
+    def post(self, request):
+        return self._execute(
+            request,
+            lambda uc, data: uc.anual_global(
+                unidade_id=data["unidade_id"],
+                year=data["year"],
+                recurso_id=data.get("recurso_id", 1),
+            ),
+        )
