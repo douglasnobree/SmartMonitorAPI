@@ -22,6 +22,8 @@ from appSM.api.views import (
     V2IpdGlobalMonthlyView,
     V2IpdEtaAnnualView,
     V2IpdGlobalAnnualView,
+    V2IpdEtaPeriodView,
+    V2IpdGlobalPeriodView,
 )
 
 
@@ -63,6 +65,8 @@ urlpatterns = [
     path('ipd/global/monthly', V2IpdGlobalMonthlyView.as_view(), name='ipd-global-monthly'),
     path('ipd/eta/annual', V2IpdEtaAnnualView.as_view(), name='ipd-eta-annual'),
     path('ipd/global/annual', V2IpdGlobalAnnualView.as_view(), name='ipd-global-annual'),
+    path('ipd/eta/period', V2IpdEtaPeriodView.as_view(), name='ipd-eta-period'),
+    path('ipd/global/period', V2IpdGlobalPeriodView.as_view(), name='ipd-global-period'),
 
     
     # Rota de classificação de pH

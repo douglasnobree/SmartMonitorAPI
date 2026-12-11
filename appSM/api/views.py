@@ -21,6 +21,8 @@ from appSM.api.serializers import (
     V2IpdGlobalMonthlySerializer,
     V2IpdEtaAnnualSerializer,
     V2IpdGlobalAnnualSerializer,
+    V2IpdEtaPeriodSerializer,
+    V2IpdGlobalPeriodSerializer,
 )
 from appSM.application.predicao_use_case import PredicaoUseCase
 from appSM.application.estatistica_use_case import EstatisticaUseCase
@@ -606,6 +608,37 @@ class V2IpdGlobalAnnualView(_IpdBaseView):
             lambda uc, data: uc.anual_global(
                 unidade_id=data["unidade_id"],
                 year=data["year"],
+                recurso_id=data.get("recurso_id", 1),
+            ),
+        )
+
+
+class V2IpdEtaPeriodView(_IpdBaseView):
+    serializer_class = V2IpdEtaPeriodSerializer
+
+    @swagger_auto_schema(operation_summary="[v2] Consolidação/projeção de IPD por período (ETA)", request_body=V2IpdEtaPeriodSerializer)
+    def post(self, request):
+        return self._execute(
+            request,
+            lambda uc, data: uc.periodo_eta(
+                sensor_id=data["sensor_id"],
+                start_date=data["start_date"],
+                end_date=data["end_date"],
+            ),
+        )
+
+
+class V2IpdGlobalPeriodView(_IpdBaseView):
+    serializer_class = V2IpdGlobalPeriodSerializer
+
+    @swagger_auto_schema(operation_summary="[v2] Consolidação/projeção de IPD por período (Global)", request_body=V2IpdGlobalPeriodSerializer)
+    def post(self, request):
+        return self._execute(
+            request,
+            lambda uc, data: uc.periodo_global(
+                unidade_id=data["unidade_id"],
+                start_date=data["start_date"],
+                end_date=data["end_date"],
                 recurso_id=data.get("recurso_id", 1),
             ),
         )

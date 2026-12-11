@@ -133,7 +133,7 @@ def mesclar_serie_eta(
 
     merged["macro_m3"] = macro_vals
     merged["macro_source"] = macro_sources
-    merged["micro_m3"] = merged["micro_db"].where(merged["micro_db"].notna() & (merged["micro_db"] >= 0), None)
+    merged["micro_m3"] = merged["micro_db"].where(merged["micro_db"].notna() & (merged["micro_db"] > 0), None)
     merged["micro_source"] = merged["micro_m3"].apply(lambda v: "OPERATIONAL_DB" if pd.notna(v) else "MISSING")
 
     return merged[["reference_month", "macro_m3", "micro_m3", "macro_source", "micro_source"]].sort_values("reference_month").reset_index(drop=True)

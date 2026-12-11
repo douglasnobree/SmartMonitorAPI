@@ -1,6 +1,8 @@
 from datetime import datetime
 from rest_framework import serializers
 
+from appSM.domain.ipd import validar_periodo_ipd
+
 
 class V2DailySerializer(serializers.Serializer):
     """Payload para análises diárias baseadas no sensor."""
@@ -85,4 +87,28 @@ class V2IpdGlobalAnnualSerializer(serializers.Serializer):
     """Payload para projeção/consolidação anual de IPD global por unidade."""
     unidade_id = serializers.IntegerField(min_value=1)
     year = serializers.IntegerField(min_value=2000, max_value=2100)
+    recurso_id = serializers.IntegerField(min_value=1, required=False, default=1)
+
+
+class _V2IpdPeriodBaseSerializer(serializers.Serializer):
+    """Base compartilhada para validação de janela flexível (30 dias a 12 meses)."""
+    start_date = serializers.DateField()
+    end_date = serializers.DateField()
+
+    def validate(self, attrs):
+        try:
+            validar_periodo_ipd(attrs["start_date"], attrs["end_date"])
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+        return attrs
+
+
+class V2IpdEtaPeriodSerializer(_V2IpdPeriodBaseSerializer):
+    """Payload para consolidação/projeção de IPD por período flexível (ETA)."""
+    sensor_id = serializers.CharField(max_length=11)
+
+
+class V2IpdGlobalPeriodSerializer(_V2IpdPeriodBaseSerializer):
+    """Payload para consolidação/projeção de IPD por período flexível (Global)."""
+    unidade_id = serializers.IntegerField(min_value=1)
     recurso_id = serializers.IntegerField(min_value=1, required=False, default=1)

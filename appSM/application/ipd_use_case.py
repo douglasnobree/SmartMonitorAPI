@@ -16,6 +16,9 @@ from appSM.domain.ipd import (
     projetar_ipd_anual_global,
     projetar_ipd_mensal_eta,
     projetar_ipd_mensal_global,
+    projetar_ipd_periodo_eta,
+    projetar_ipd_periodo_global,
+    validar_periodo_ipd,
 )
 from appSM.domain.ipd_saneamento import ETA_SENSOR_MAPPING
 from appSM.infrastructure.exceptions import DataNotFoundError
@@ -92,7 +95,7 @@ def _serialize_eta_micro_map(eta_micro_map: dict[str, pd.DataFrame]) -> dict[str
 
 
 class IpdUseCase:
-    """Orquestra os quatro cenários de IPD (Mensal/Anual x ETA/Global)."""
+    """Orquestra os cenários de IPD (Mensal/Anual/Período x ETA/Global)."""
 
     def __init__(
         self,
@@ -116,6 +119,15 @@ class IpdUseCase:
         january_start = pd.Timestamp(year=year, month=1, day=1)
         fim_exclusivo = min(next_year_start, self._current_month_start())
         inicio = min(january_start, fim_exclusivo) - pd.DateOffset(months=months_back)
+        return inicio, fim_exclusivo
+
+    def _period_history_window(
+        self, start_date: date, end_date: date, months_back: int = 30
+    ) -> tuple[pd.Timestamp, pd.Timestamp]:
+        _, _, start_month, end_month, _ = validar_periodo_ipd(start_date, end_date)
+        next_after_end = end_month + pd.DateOffset(months=1)
+        fim_exclusivo = min(next_after_end, self._current_month_start())
+        inicio = min(start_month, fim_exclusivo) - pd.DateOffset(months=months_back)
         return inicio, fim_exclusivo
 
     def _resolve_eta_name(self, sensor_id: str) -> str:
@@ -194,6 +206,48 @@ class IpdUseCase:
             "[IPD_MM3] event=projection_generated scenario=anual_eta sensor_id=%s year=%d projection=%s",
             sensor_id,
             year,
+            _to_json(result),
+        )
+        return result
+
+    def periodo_eta(self, sensor_id: str, start_date: date, end_date: date) -> dict:
+        inicio, fim = self._period_history_window(start_date, end_date, months_back=30)
+        eta_name = self._resolve_eta_name(sensor_id)
+        db_macro = self.ipd_repo.buscar_macro_mensal_sensor(sensor_id, inicio, fim)
+        db_micro = self.ipd_repo.buscar_micro_mensal_sensor(sensor_id, inicio, fim)
+        hist_df = carregar_historico_planilha_saneado()
+        serie = mesclar_serie_eta(db_macro, db_micro, hist_df, sensor_id)
+        if not serie.empty:
+            serie = serie.loc[serie["reference_month"] < fim].reset_index(drop=True)
+        logger.info(
+            "[IPD_MM3] event=input_data scenario=periodo_eta sensor_id=%s eta_name=%s start_date=%s end_date=%s window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d series=%s",
+            sensor_id,
+            eta_name,
+            start_date,
+            end_date,
+            inicio.strftime("%Y-%m-%d"),
+            fim.strftime("%Y-%m-%d"),
+            len(db_macro),
+            len(db_micro),
+            len(serie),
+            _to_json(_serialize_eta_series(serie)),
+        )
+        if serie.empty:
+            raise ConsumoNaoEncontrado(f"Nenhum dado encontrado para o sensor {sensor_id}.")
+        result = projetar_ipd_periodo_eta(
+            serie,
+            sensor_id,
+            eta_name,
+            start_date,
+            end_date,
+            max_horizon=MAX_HORIZON_MONTHS,
+            cutoff_month=fim,
+        )
+        logger.info(
+            "[IPD_MM3] event=projection_generated scenario=periodo_eta sensor_id=%s start_date=%s end_date=%s projection=%s",
+            sensor_id,
+            start_date,
+            end_date,
             _to_json(result),
         )
         return result
@@ -284,6 +338,48 @@ class IpdUseCase:
             unidade_id,
             recurso_id,
             year,
+            _to_json(result),
+        )
+        return result
+
+    def periodo_global(
+        self, unidade_id: int, start_date: date, end_date: date, recurso_id: int = 1
+    ) -> dict:
+        inicio, fim = self._period_history_window(start_date, end_date, months_back=30)
+        try:
+            global_macro = self.ipd_repo.buscar_macro_mensal_global(unidade_id, inicio, fim, recurso_id=recurso_id)
+        except DataNotFoundError as exc:
+            raise ConsumoNaoEncontrado(str(exc)) from exc
+        eta_micro_map = self._build_unit_micro_series_map(unidade_id, recurso_id, inicio, fim)
+        logger.info(
+            "[IPD_MM3] event=input_data scenario=periodo_global unidade_id=%s recurso_id=%s start_date=%s end_date=%s window=%s..%s global_macro_rows=%d eta_sensors_count=%d global_macro=%s eta_micro=%s",
+            unidade_id,
+            recurso_id,
+            start_date,
+            end_date,
+            inicio.strftime("%Y-%m-%d"),
+            fim.strftime("%Y-%m-%d"),
+            len(global_macro),
+            len(eta_micro_map),
+            _to_json(_serialize_global_macro(global_macro)),
+            _to_json(_serialize_eta_micro_map(eta_micro_map)),
+        )
+        if not eta_micro_map:
+            raise ConsumoNaoEncontrado(f"Nenhum sensor/micromedição encontrado para unidade {unidade_id}.")
+        result = projetar_ipd_periodo_global(
+            eta_micro_map,
+            global_macro,
+            start_date,
+            end_date,
+            max_horizon=MAX_HORIZON_MONTHS,
+            cutoff_month=fim,
+        )
+        logger.info(
+            "[IPD_MM3] event=projection_generated scenario=periodo_global unidade_id=%s recurso_id=%s start_date=%s end_date=%s projection=%s",
+            unidade_id,
+            recurso_id,
+            start_date,
+            end_date,
             _to_json(result),
         )
         return result

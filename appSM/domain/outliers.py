@@ -66,3 +66,71 @@ def tratar_outliers_iqr(
     )
 
     return df, mascara_outliers
+
+
+def tratar_outliers_modified_zscore(
+    df: pd.DataFrame,
+    coluna: str = "Consumo",
+    limiar: float = 3.5,
+    min_rel_diff_quando_mad_zero: float = 0.25,
+) -> tuple[pd.DataFrame, pd.Series]:
+    """
+    Detecta outliers pelo método Modified Z-Score (baseado em Mediana e MAD)
+    e substitui pela mediana dos valores positivos não-outliers, sem mutar o DataFrame original.
+
+    Args:
+        df: DataFrame de entrada.
+        coluna: Nome da coluna numérica a ser analisada.
+        limiar: Limiar padrão de Iglewicz & Hoaglin (3.5).
+        min_rel_diff_quando_mad_zero: Diferença relativa mínima à mediana quando MAD == 0
+            para evitar falsos positivos em séries com >=50% de valores repetidos.
+    """
+    df_result = df.copy()
+    false_mask = pd.Series([False] * len(df_result), index=df_result.index)
+    if df_result.empty or coluna not in df_result.columns:
+        return df_result, false_mask
+
+    valores_num = pd.to_numeric(df_result[coluna], errors="coerce")
+    valid_pos_mask = valores_num.notna() & (valores_num > 0)
+    s_pos = valores_num.loc[valid_pos_mask].astype(float)
+
+    if len(s_pos) < 4:
+        return df_result, false_mask
+
+    mediana = float(s_pos.median())
+    abs_dev = (s_pos - mediana).abs()
+    mad = float(abs_dev.median())
+
+    if mad > 0:
+        m_scores = 0.6745 * abs_dev / mad
+        pos_outliers = m_scores > limiar
+    else:
+        mean_ad = float(abs_dev.mean())
+        if mean_ad == 0 or mediana <= 0:
+            return df_result, false_mask
+        m_scores = abs_dev / (1.253314 * mean_ad)
+        pos_outliers = (m_scores > limiar) & ((abs_dev / mediana) > min_rel_diff_quando_mad_zero)
+
+    mascara_outliers = pd.Series([False] * len(df_result), index=df_result.index)
+    mascara_outliers.loc[s_pos.index] = pos_outliers
+
+    total_outliers = int(mascara_outliers.sum())
+    if total_outliers == 0 or total_outliers >= len(s_pos) * 0.5:
+        return df_result, false_mask
+
+    mascara_validos = valid_pos_mask & (~mascara_outliers)
+    valor_referencia = float(valores_num.loc[mascara_validos].median())
+    if pd.isna(valor_referencia):
+        valor_referencia = mediana
+
+    df_result.loc[mascara_outliers, coluna] = valor_referencia
+
+    logger.info(
+        "Outliers tratados (Modified Z-Score): %d valores em '%s' substituídos pela mediana %.4f",
+        total_outliers,
+        coluna,
+        valor_referencia,
+    )
+
+    return df_result, mascara_outliers
+
