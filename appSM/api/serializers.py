@@ -65,13 +65,13 @@ class V2ClassificationRangeSerializer(serializers.Serializer):
 
 
 class V2IpdEtaMonthlySerializer(serializers.Serializer):
-    """Payload para projeção mensal de IPD individual por ETA (sensor)."""
+    """Payload para projeção mensal de IPD individual por ETA (ciclo [18/(M-1), 18/M))."""
     sensor_id = serializers.CharField(max_length=11)
     reference_month = serializers.DateField()
 
 
 class V2IpdGlobalMonthlySerializer(serializers.Serializer):
-    """Payload para projeção mensal de IPD global por unidade."""
+    """Payload para projeção mensal de IPD global por unidade (ciclo [18/(M-1), 18/M))."""
     unidade_id = serializers.IntegerField(min_value=1)
     reference_month = serializers.DateField()
     recurso_id = serializers.IntegerField(min_value=1, required=False, default=1)
@@ -91,7 +91,7 @@ class V2IpdGlobalAnnualSerializer(serializers.Serializer):
 
 
 class _V2IpdPeriodBaseSerializer(serializers.Serializer):
-    """Base compartilhada para validação de janela flexível (30 dias a 12 meses)."""
+    """Base compartilhada para validação de janela flexível (28 dias a 12 ciclos [18, 18))."""
     start_date = serializers.DateField()
     end_date = serializers.DateField()
 
