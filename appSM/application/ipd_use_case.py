@@ -11,6 +11,7 @@ from typing import Callable
 import pandas as pd
 
 from appSM.domain.ipd import (
+    IPD_CYCLE_DAY,
     MAX_HORIZON_MONTHS,
     projetar_ipd_anual_eta,
     projetar_ipd_anual_global,
@@ -149,7 +150,8 @@ class IpdUseCase:
         if not serie.empty:
             serie = serie.loc[serie["reference_month"] < fim].reset_index(drop=True)
         logger.info(
-            "[IPD_MM3] event=input_data scenario=mensal_eta sensor_id=%s eta_name=%s reference_month=%s window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d series=%s",
+            "[IPD_MM3] event=input_data scenario=mensal_eta cycle_day=%d sensor_id=%s eta_name=%s reference_month=%s window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d series=%s",
+            IPD_CYCLE_DAY,
             sensor_id,
             eta_name,
             reference_month,
@@ -181,7 +183,8 @@ class IpdUseCase:
         if not serie.empty:
             serie = serie.loc[serie["reference_month"] < fim].reset_index(drop=True)
         logger.info(
-            "[IPD_MM3] event=input_data scenario=anual_eta sensor_id=%s eta_name=%s year=%d window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d series=%s",
+            "[IPD_MM3] event=input_data scenario=anual_eta cycle_day=%d sensor_id=%s eta_name=%s year=%d window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d series=%s",
+            IPD_CYCLE_DAY,
             sensor_id,
             eta_name,
             year,
@@ -220,7 +223,8 @@ class IpdUseCase:
         if not serie.empty:
             serie = serie.loc[serie["reference_month"] < fim].reset_index(drop=True)
         logger.info(
-            "[IPD_MM3] event=input_data scenario=periodo_eta sensor_id=%s eta_name=%s start_date=%s end_date=%s window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d series=%s",
+            "[IPD_MM3] event=input_data scenario=periodo_eta cycle_day=%d sensor_id=%s eta_name=%s start_date=%s end_date=%s window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d series=%s",
+            IPD_CYCLE_DAY,
             sensor_id,
             eta_name,
             start_date,
@@ -282,7 +286,8 @@ class IpdUseCase:
             raise ConsumoNaoEncontrado(str(exc)) from exc
         eta_micro_map = self._build_unit_micro_series_map(unidade_id, recurso_id, inicio, fim)
         logger.info(
-            "[IPD_MM3] event=input_data scenario=mensal_global unidade_id=%s recurso_id=%s reference_month=%s window=%s..%s global_macro_rows=%d eta_sensors_count=%d global_macro=%s eta_micro=%s",
+            "[IPD_MM3] event=input_data scenario=mensal_global cycle_day=%d unidade_id=%s recurso_id=%s reference_month=%s window=%s..%s global_macro_rows=%d eta_sensors_count=%d global_macro=%s eta_micro=%s",
+            IPD_CYCLE_DAY,
             unidade_id,
             recurso_id,
             reference_month,
@@ -313,7 +318,8 @@ class IpdUseCase:
             raise ConsumoNaoEncontrado(str(exc)) from exc
         eta_micro_map = self._build_unit_micro_series_map(unidade_id, recurso_id, inicio, fim)
         logger.info(
-            "[IPD_MM3] event=input_data scenario=anual_global unidade_id=%s recurso_id=%s year=%d window=%s..%s global_macro_rows=%d eta_sensors_count=%d global_macro=%s eta_micro=%s",
+            "[IPD_MM3] event=input_data scenario=anual_global cycle_day=%d unidade_id=%s recurso_id=%s year=%d window=%s..%s global_macro_rows=%d eta_sensors_count=%d global_macro=%s eta_micro=%s",
+            IPD_CYCLE_DAY,
             unidade_id,
             recurso_id,
             year,
@@ -352,7 +358,8 @@ class IpdUseCase:
             raise ConsumoNaoEncontrado(str(exc)) from exc
         eta_micro_map = self._build_unit_micro_series_map(unidade_id, recurso_id, inicio, fim)
         logger.info(
-            "[IPD_MM3] event=input_data scenario=periodo_global unidade_id=%s recurso_id=%s start_date=%s end_date=%s window=%s..%s global_macro_rows=%d eta_sensors_count=%d global_macro=%s eta_micro=%s",
+            "[IPD_MM3] event=input_data scenario=periodo_global cycle_day=%d unidade_id=%s recurso_id=%s start_date=%s end_date=%s window=%s..%s global_macro_rows=%d eta_sensors_count=%d global_macro=%s eta_micro=%s",
+            IPD_CYCLE_DAY,
             unidade_id,
             recurso_id,
             start_date,

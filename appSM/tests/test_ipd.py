@@ -15,12 +15,16 @@ from appSM.application.exceptions import ConsumoNaoEncontrado
 from appSM.application.ipd_use_case import IpdUseCase
 from appSM.domain.ipd import (
     HorizonExceededError,
+    cycle_bounds_for_month,
+    cycle_days_for_month,
+    date_to_cycle_competence,
     projetar_ipd_anual_eta,
     projetar_ipd_anual_global,
     projetar_ipd_mensal_eta,
     projetar_ipd_mensal_global,
     projetar_ipd_periodo_eta,
     projetar_ipd_periodo_global,
+    series_to_cycle_competence,
     validar_periodo_ipd,
 )
 from appSM.domain.ipd_saneamento import (
@@ -30,7 +34,7 @@ from appSM.domain.ipd_saneamento import (
 from appSM.domain.outliers import tratar_outliers_modified_zscore
 from appSM.infrastructure.exceptions import DataNotFoundError
 from appSM.infrastructure.ipd_historico_loader import mesclar_serie_eta
-from appSM.infrastructure.ipd_repository import IpdRepository
+from appSM.infrastructure.ipd_repository import IpdRepository, _current_local_month_start
 
 
 class IpdSaneamentoTests(SimpleTestCase):
@@ -114,6 +118,8 @@ class IpdDomainMm3Tests(SimpleTestCase):
         ])
         res = projetar_ipd_mensal_eta(df, "2AyVAYXTf69", "Santa Tereza", date(2026, 12, 8))
         self.assertEqual(res["referenceMonth"], "2026-12-01")
+        self.assertEqual(res["cycleStartDate"], "2026-11-18")
+        self.assertEqual(res["cycleEndDate"], "2026-12-18")
         self.assertEqual(res["dataType"], "PROJECTED")
         self.assertEqual(res["macroSource"], "PROJECTED_MM3")
         self.assertEqual(res["microSource"], "PROJECTED_MM3")
@@ -152,6 +158,9 @@ class IpdDomainMm3Tests(SimpleTestCase):
             ]),
         }
         mensal = projetar_ipd_mensal_global(eta_map, global_macro, date(2026, 12, 8))
+        self.assertEqual(mensal["referenceMonth"], "2026-12-01")
+        self.assertEqual(mensal["cycleStartDate"], "2026-11-18")
+        self.assertEqual(mensal["cycleEndDate"], "2026-12-18")
         self.assertEqual(mensal["dataType"], "PROJECTED")
         self.assertEqual(mensal["macroSource"], "PROJECTED_MM3")
         self.assertEqual(mensal["macroVolumeM3"], 5200.0)
@@ -361,19 +370,74 @@ class IpdDomainMm3Tests(SimpleTestCase):
             self.assertFalse(any(k.startswith("_") for k in item.keys()))
         self.assertFalse(any(k.startswith("_") for k in res_h2.keys()))
 
+    def test_ciclo_18_a_18_helpers_e_fronteiras(self):
+        self.assertEqual(
+            cycle_bounds_for_month("2026-12-01"),
+            (pd.Timestamp("2026-11-18"), pd.Timestamp("2026-12-18")),
+        )
+        self.assertEqual(
+            cycle_bounds_for_month("2026-01-01"),
+            (pd.Timestamp("2025-12-18"), pd.Timestamp("2026-01-18")),
+        )
+        self.assertEqual(cycle_days_for_month("2026-03-01"), 28)  # 18/02..18/03 não bissexto
+        self.assertEqual(cycle_days_for_month("2024-03-01"), 29)  # 18/02..18/03 bissexto
+        self.assertEqual(cycle_days_for_month("2026-12-01"), 30)  # 18/11..18/12
+        self.assertEqual(cycle_days_for_month("2026-11-01"), 31)  # 18/10..18/11
+
+        self.assertEqual(date_to_cycle_competence("2026-11-17 23:59:59"), pd.Timestamp("2026-11-01"))
+        self.assertEqual(date_to_cycle_competence("2026-11-18 00:00:00"), pd.Timestamp("2026-12-01"))
+        self.assertEqual(date_to_cycle_competence("2026-12-18 00:00:00"), pd.Timestamp("2027-01-01"))
+
+        s = pd.Series([
+            pd.Timestamp("2026-10-17 23:59:59"),
+            pd.Timestamp("2026-10-18 00:00:00"),
+            pd.Timestamp("2026-12-18 12:00:00"),
+        ])
+        self.assertEqual(
+            series_to_cycle_competence(s).tolist(),
+            [pd.Timestamp("2026-10-01"), pd.Timestamp("2026-11-01"), pd.Timestamp("2027-01-01")],
+        )
+
     def test_validar_periodo_ipd_regras_de_borda(self):
         with self.assertRaises(ValueError):
             validar_periodo_ipd(date(2026, 10, 10), date(2026, 10, 1))
         with self.assertRaises(ValueError):
-            validar_periodo_ipd(date(2026, 10, 1), date(2026, 10, 29))
+            validar_periodo_ipd(date(2026, 10, 18), date(2026, 11, 10))  # 23 dias < 28
         with self.assertRaises(ValueError):
-            validar_periodo_ipd(date(2026, 2, 1), date(2026, 2, 28))
+            validar_periodo_ipd(date(2026, 10, 1), date(2026, 10, 27))   # 27 dias < 28
+        with self.assertRaises(ValueError):
+            validar_periodo_ipd(date(2025, 12, 18), date(2027, 1, 18))  # 13 ciclos
         with self.assertRaises(ValueError):
             validar_periodo_ipd(date(2026, 1, 1), date(2027, 1, 1))
         with self.assertRaises(ValueError):
             validar_periodo_ipd(date(2026, 3, 15), date(2027, 3, 14))
 
-        _, _, sm30, em30, months30 = validar_periodo_ipd(date(2026, 10, 1), date(2026, 10, 30))
+        # Padrão canônico 18 -> 18 (1 ciclo)
+        _, _, sm_c1, em_c1, months_c1 = validar_periodo_ipd(date(2026, 11, 18), date(2026, 12, 18))
+        self.assertEqual(sm_c1, pd.Timestamp("2026-12-01"))
+        self.assertEqual(em_c1, pd.Timestamp("2026-12-01"))
+        self.assertEqual(len(months_c1), 1)
+
+        # Fevereiro canônico 18/02 -> 18/03 (28 dias em ano não bissexto)
+        _, _, sm_feb, em_feb, months_feb = validar_periodo_ipd(date(2026, 2, 18), date(2026, 3, 18))
+        self.assertEqual(sm_feb, pd.Timestamp("2026-03-01"))
+        self.assertEqual(em_feb, pd.Timestamp("2026-03-01"))
+        self.assertEqual(len(months_feb), 1)
+
+        # 12 ciclos canônicos exatos [18/12/2025, 18/12/2026)
+        _, _, sm_12c, em_12c, months_12c = validar_periodo_ipd(date(2025, 12, 18), date(2026, 12, 18))
+        self.assertEqual(sm_12c, pd.Timestamp("2026-01-01"))
+        self.assertEqual(em_12c, pd.Timestamp("2026-12-01"))
+        self.assertEqual(len(months_12c), 12)
+
+        # Fora do padrão inclusivo [18, 17]
+        _, _, sm_inc, em_inc, months_inc = validar_periodo_ipd(date(2026, 11, 18), date(2026, 12, 17))
+        self.assertEqual(sm_inc, pd.Timestamp("2026-12-01"))
+        self.assertEqual(em_inc, pd.Timestamp("2026-12-01"))
+        self.assertEqual(len(months_inc), 1)
+
+        # Fora do padrão calendário fechado 01..ultimo dia
+        _, _, sm30, em30, months30 = validar_periodo_ipd(date(2026, 10, 1), date(2026, 10, 31))
         self.assertEqual(sm30, pd.Timestamp("2026-10-01"))
         self.assertEqual(em30, pd.Timestamp("2026-10-01"))
         self.assertEqual(len(months30), 1)
@@ -400,40 +464,44 @@ class IpdDomainMm3Tests(SimpleTestCase):
             df,
             "2AyVAYXTf69",
             "Santa Tereza",
-            date(2026, 9, 1),
-            date(2027, 2, 28),
+            date(2026, 8, 18),
+            date(2027, 2, 18),
             cutoff_month=date(2026, 12, 1),
         )
         self.assertEqual(res_misto["referencePeriod"]["effectiveStartMonth"], "2026-09-01")
         self.assertEqual(res_misto["referencePeriod"]["effectiveEndMonth"], "2027-02-01")
+        self.assertEqual(res_misto["referencePeriod"]["effectiveCycleStartDate"], "2026-08-18")
+        self.assertEqual(res_misto["referencePeriod"]["effectiveCycleEndDate"], "2027-02-18")
         self.assertEqual(res_misto["referencePeriod"]["totalCycleMonths"], 6)
         self.assertEqual(res_misto["dataType"], "MIXED")
         self.assertEqual(res_misto["indicatorNature"], "MANAGEMENT_ESTIMATE")
         self.assertEqual(res_misto["operationalPeriod"]["realizedMonths"], 3)
         self.assertEqual(res_misto["operationalPeriod"]["projectedMonths"], 3)
         self.assertEqual(res_misto["operationalPeriod"]["missingMonths"], 0)
-        self.assertNotIn("DATES_NORMALIZED_TO_CLOSED_MONTHS", res_misto["quality"]["warnings"])
+        self.assertEqual(res_misto["monthlyBreakdown"][0]["cycleStartDate"], "2026-08-18")
+        self.assertEqual(res_misto["monthlyBreakdown"][0]["cycleEndDate"], "2026-09-18")
+        self.assertNotIn("DATES_NORMALIZED_TO_CLOSED_CYCLES", res_misto["quality"]["warnings"])
 
         res_realizado = projetar_ipd_periodo_eta(
             df,
             "2AyVAYXTf69",
             "Santa Tereza",
-            date(2026, 9, 15),
-            date(2026, 11, 20),
+            date(2026, 9, 1),
+            date(2026, 11, 30),
             cutoff_month=date(2026, 12, 1),
         )
         self.assertEqual(res_realizado["dataType"], "REALIZED")
         self.assertEqual(res_realizado["indicatorNature"], "REALIZED_CONSOLIDATION")
         self.assertEqual(res_realizado["operationalPeriod"]["realizedMonths"], 3)
         self.assertEqual(res_realizado["operationalPeriod"]["projectedMonths"], 0)
-        self.assertIn("DATES_NORMALIZED_TO_CLOSED_MONTHS", res_realizado["quality"]["warnings"])
+        self.assertIn("DATES_NORMALIZED_TO_CLOSED_CYCLES", res_realizado["quality"]["warnings"])
 
         res_parcial = projetar_ipd_periodo_eta(
             df,
             "2AyVAYXTf69",
             "Santa Tereza",
-            date(2026, 7, 1),
-            date(2026, 11, 30),
+            date(2026, 6, 18),
+            date(2026, 11, 18),
             cutoff_month=date(2026, 12, 1),
         )
         self.assertEqual(res_parcial["operationalPeriod"]["missingMonths"], 1)
@@ -444,8 +512,8 @@ class IpdDomainMm3Tests(SimpleTestCase):
                 df,
                 "2AyVAYXTf69",
                 "Santa Tereza",
-                date(2026, 9, 1),
-                date(2027, 3, 31),
+                date(2026, 8, 18),
+                date(2027, 3, 18),
                 cutoff_month=date(2026, 12, 1),
             )
 
@@ -454,8 +522,8 @@ class IpdDomainMm3Tests(SimpleTestCase):
                 df,
                 "2AyVAYXTf69",
                 "Santa Tereza",
-                date(2026, 1, 1),
-                date(2026, 3, 31),
+                date(2025, 12, 18),
+                date(2026, 3, 18),
                 cutoff_month=date(2026, 12, 1),
             )
 
@@ -483,24 +551,29 @@ class IpdDomainMm3Tests(SimpleTestCase):
         )
         self.assertEqual(res_misto["referencePeriod"]["effectiveStartMonth"], "2026-09-01")
         self.assertEqual(res_misto["referencePeriod"]["effectiveEndMonth"], "2027-02-01")
+        self.assertEqual(res_misto["referencePeriod"]["effectiveCycleStartDate"], "2026-08-18")
+        self.assertEqual(res_misto["referencePeriod"]["effectiveCycleEndDate"], "2027-02-18")
         self.assertEqual(res_misto["dataType"], "MIXED")
         self.assertEqual(res_misto["indicatorNature"], "MANAGEMENT_ESTIMATE")
         self.assertEqual(res_misto["operationalPeriod"]["realizedMonths"], 3)
         self.assertEqual(res_misto["operationalPeriod"]["projectedMonths"], 3)
-        self.assertIn("DATES_NORMALIZED_TO_CLOSED_MONTHS", res_misto["quality"]["warnings"])
+        self.assertEqual(res_misto["monthlyBreakdown"][0]["cycleStartDate"], "2026-08-18")
+        self.assertEqual(res_misto["monthlyBreakdown"][0]["cycleEndDate"], "2026-09-18")
+        self.assertIn("DATES_NORMALIZED_TO_CLOSED_CYCLES", res_misto["quality"]["warnings"])
         self.assertGreater(res_misto["volumeBreakdown"]["realizedMacroVolumeM3"], 0)
         self.assertGreater(res_misto["volumeBreakdown"]["projectedMacroVolumeM3"], 0)
 
         res_realizado = projetar_ipd_periodo_global(
             eta_map,
             global_macro,
-            date(2026, 9, 1),
-            date(2026, 11, 30),
+            date(2026, 8, 18),
+            date(2026, 11, 18),
             cutoff_month=date(2026, 12, 1),
         )
         self.assertEqual(res_realizado["dataType"], "REALIZED")
         self.assertEqual(res_realizado["indicatorNature"], "REALIZED_CONSOLIDATION")
         self.assertEqual(res_realizado["operationalPeriod"]["projectedMonths"], 0)
+        self.assertNotIn("DATES_NORMALIZED_TO_CLOSED_CYCLES", res_realizado["quality"]["warnings"])
 
         with self.assertRaises(HorizonExceededError):
             projetar_ipd_periodo_global(
@@ -543,15 +616,16 @@ class IpdInfrastructureTests(SimpleTestCase):
     def test_repositorio_macro_sensor_converte_utc_e_filtra_mes_exclusivo(self):
         cache.clear()
         repo = IpdRepository(engine=MagicMock())
-        # 20 dias prévios em nov/2026 + 2026-12-01T01:00:00Z (30/11 22h em Fortaleza) = 21/30 dias (70%)
-        # 2026-12-01T04:00:00Z = 2026-12-01T01:00:00-03:00 (dezembro em Fortaleza, deve ser excluído)
+        # Ciclo 2026-11-01 = [2026-10-18 00:00, 2026-11-18 00:00) Fortaleza (03:00Z..03:00Z, 31 dias)
+        # 21 dias prévios (18/10..07/11) + 2026-11-18T01:00:00Z (17/11 22h em Fortaleza) = 22/31 dias (71.0% >= 70%)
+        # 2026-11-18T04:00:00Z = 2026-11-18T01:00:00-03:00 (pertence ao ciclo 2026-12-01, deve ser excluído)
         rows = [
-            {"Data": pd.Timestamp(f"2026-11-{day:02d} 12:00:00"), "Valor": 20.0}
-            for day in range(1, 21)
+            {"Data": pd.Timestamp("2026-10-18 12:00:00") + pd.Timedelta(days=offset), "Valor": 20.0}
+            for offset in range(21)
         ]
         rows.extend([
-            {"Data": pd.Timestamp("2026-12-01 01:00:00"), "Valor": 100.0},
-            {"Data": pd.Timestamp("2026-12-01 04:00:00"), "Valor": 999.0},
+            {"Data": pd.Timestamp("2026-11-18 01:00:00"), "Valor": 100.0},
+            {"Data": pd.Timestamp("2026-11-18 04:00:00"), "Valor": 999.0},
         ])
         sql_df = pd.DataFrame(rows)
         with patch.object(repo, "_read_sql", return_value=sql_df) as mock_sql:
@@ -561,25 +635,25 @@ class IpdInfrastructureTests(SimpleTestCase):
                 pd.Timestamp("2026-12-01"),
             )
         _, params = mock_sql.call_args[0]
-        self.assertEqual(params["inicio"], pd.Timestamp("2026-11-01 03:00:00").to_pydatetime())
-        self.assertEqual(params["fim"], pd.Timestamp("2026-12-01 03:00:00").to_pydatetime())
+        self.assertEqual(params["inicio"], pd.Timestamp("2026-10-18 03:00:00").to_pydatetime())
+        self.assertEqual(params["fim"], pd.Timestamp("2026-11-18 03:00:00").to_pydatetime())
         self.assertEqual(len(res), 1)
         self.assertEqual(res.loc[0, "reference_month"], pd.Timestamp("2026-11-01"))
-        self.assertEqual(res.loc[0, "macro_m3"], 500.0)
+        self.assertEqual(res.loc[0, "macro_m3"], 520.0)
 
     def test_f02_repositorio_descarta_mes_com_cobertura_inferior_a_70_porcento(self):
         cache.clear()
         repo = IpdRepository(engine=MagicMock())
-        # Novembro com apenas 20/30 dias (66.7% < 70%) -> descartado
-        # Outubro com 22/31 dias (71.0% >= 70%) e duplicata exata -> mantido deduplicado
+        # Ciclo 2026-10-01 ([18/09, 18/10), 30 dias): 21/30 dias (70.0% >= 70%) + duplicata exata -> mantido deduplicado
+        # Ciclo 2026-11-01 ([18/10, 18/11), 31 dias): 21/31 dias (67.7% < 70%) -> descartado
         rows = [
-            {"Data": pd.Timestamp(f"2026-10-{day:02d} 12:00:00"), "Valor": 10.0}
-            for day in range(1, 23)
+            {"Data": pd.Timestamp("2026-09-18 12:00:00") + pd.Timedelta(days=offset), "Valor": 10.0}
+            for offset in range(21)
         ]
-        rows.append({"Data": pd.Timestamp("2026-10-01 12:00:00"), "Valor": 10.0})  # duplicata exata
+        rows.append({"Data": pd.Timestamp("2026-09-18 12:00:00"), "Valor": 10.0})  # duplicata exata
         rows.extend([
-            {"Data": pd.Timestamp(f"2026-11-{day:02d} 12:00:00"), "Valor": 50.0}
-            for day in range(1, 21)
+            {"Data": pd.Timestamp("2026-10-18 12:00:00") + pd.Timedelta(days=offset), "Valor": 50.0}
+            for offset in range(21)
         ])
         with patch.object(repo, "_read_sql", return_value=pd.DataFrame(rows)):
             res = repo.buscar_macro_mensal_sensor(
@@ -589,36 +663,61 @@ class IpdInfrastructureTests(SimpleTestCase):
             )
         self.assertEqual(len(res), 1)
         self.assertEqual(res.loc[0, "reference_month"], pd.Timestamp("2026-10-01"))
-        self.assertEqual(res.loc[0, "macro_m3"], 220.0)
+        self.assertEqual(res.loc[0, "macro_m3"], 210.0)
+
+        # Ciclo 2026-03-01 ([18/02, 18/03), 28 dias em 2026): 20/28 dias (71.4% >= 70%) -> mantido
+        cache.clear()
+        rows_feb = [
+            {"Data": pd.Timestamp("2026-02-18 12:00:00") + pd.Timedelta(days=offset), "Valor": 30.0}
+            for offset in range(20)
+        ]
+        with patch.object(repo, "_read_sql", return_value=pd.DataFrame(rows_feb)):
+            res_feb = repo.buscar_macro_mensal_sensor(
+                "2AyVAYXTf69",
+                pd.Timestamp("2026-03-01"),
+                pd.Timestamp("2026-04-01"),
+            )
+        self.assertEqual(len(res_feb), 1)
+        self.assertEqual(res_feb.loc[0, "reference_month"], pd.Timestamp("2026-03-01"))
+        self.assertEqual(res_feb.loc[0, "macro_m3"], 600.0)
 
     def test_f03_repositorio_global_nao_desloca_dia_primeiro_para_mes_anterior_e_valida_cobertura(self):
         cache.clear()
         repo = IpdRepository(engine=MagicMock())
-        # 21 dias em nov/2026 começando em 2026-11-01 00:00:00 (não deve cair em outubro!)
+        # Ciclo 2026-11-01 = [18/10, 18/11) (31 dias): 22 dias começando em 2026-10-18 00:00:00 (71.0% >= 70%)
         rows_nov = [
-            {"Data": pd.Timestamp(f"2026-11-{day:02d} 00:00:00"), "Valor": 100.0}
-            for day in range(1, 22)
+            {"Data": pd.Timestamp("2026-10-18 00:00:00") + pd.Timedelta(days=offset), "Valor": 100.0}
+            for offset in range(22)
         ]
-        # Dezembro com apenas 5 dias (16.1% < 70%) -> descartado
+        # Ciclo 2026-12-01 = [18/11, 18/12) (30 dias): apenas 5 dias (16.7% < 70%) -> descartado
         rows_dec = [
-            {"Data": pd.Timestamp(f"2026-12-{day:02d} 00:00:00"), "Valor": 100.0}
-            for day in range(1, 6)
+            {"Data": pd.Timestamp("2026-11-18 00:00:00") + pd.Timedelta(days=offset), "Valor": 100.0}
+            for offset in range(5)
         ]
-        with patch.object(repo, "_read_sql", return_value=pd.DataFrame(rows_nov + rows_dec)):
+        with patch.object(repo, "_read_sql", return_value=pd.DataFrame(rows_nov + rows_dec)) as mock_sql:
             res = repo.buscar_macro_mensal_global(
                 1,
                 pd.Timestamp("2026-11-01"),
                 pd.Timestamp("2027-01-01"),
             )
+        _, params = mock_sql.call_args[0]
+        self.assertEqual(params["inicio"], pd.Timestamp("2026-10-18 00:00:00").to_pydatetime())
+        self.assertEqual(params["fim"], pd.Timestamp("2026-12-18 00:00:00").to_pydatetime())
         self.assertEqual(len(res), 1)
         self.assertEqual(res.loc[0, "reference_month"], pd.Timestamp("2026-11-01"))
-        self.assertEqual(res.loc[0, "macro_m3"], 2100.0)
+        self.assertEqual(res.loc[0, "macro_m3"], 2200.0)
 
-        # Se todos os meses tiverem cobertura < 70%, deve lançar DataNotFoundError
+        # Se todos os ciclos tiverem cobertura < 70%, deve lançar DataNotFoundError
         cache.clear()
         with patch.object(repo, "_read_sql", return_value=pd.DataFrame(rows_dec)):
             with self.assertRaises(DataNotFoundError):
                 repo.buscar_macro_mensal_global(1, pd.Timestamp("2026-12-01"), pd.Timestamp("2027-01-01"))
+
+    def test_current_local_month_start_vira_no_dia_18(self):
+        with patch("appSM.infrastructure.ipd_repository.pd.Timestamp.now", return_value=pd.Timestamp("2026-12-17 23:59:00")):
+            self.assertEqual(_current_local_month_start(), pd.Timestamp("2026-12-01"))
+        with patch("appSM.infrastructure.ipd_repository.pd.Timestamp.now", return_value=pd.Timestamp("2026-12-18 00:00:00")):
+            self.assertEqual(_current_local_month_start(), pd.Timestamp("2027-01-01"))
 
     def test_f04_repositorio_micro_descarta_volume_zero(self):
         cache.clear()
@@ -975,7 +1074,8 @@ class IpdApiTests(APITestCase):
 
         # Validações de período (422)
         for start_str, end_str in [
-            ("2026-10-01", "2026-10-29"),
+            ("2026-10-18", "2026-11-10"),
+            ("2025-12-18", "2027-01-18"),
             ("2026-01-01", "2027-01-01"),
             ("2026-11-10", "2026-10-01"),
         ]:
@@ -985,6 +1085,20 @@ class IpdApiTests(APITestCase):
                 format="json",
             )
             self.assertEqual(resp_bad.status_code, 422)
+
+        # Fevereiro canônico (28 dias) e 12 ciclos canônicos aceitos (200)
+        for valid_start, valid_end in [
+            ("2026-02-18", "2026-03-18"),
+            ("2025-12-18", "2026-12-18"),
+        ]:
+            with patch("appSM.api.views.IpdUseCase") as mock_uc_cls:
+                mock_uc_cls.return_value.periodo_eta.return_value = {"etaId": "2AyVAYXTf69", "ipdWeightedPercent": 39.0}
+                resp_ok = self.client.post(
+                    reverse("ipd-eta-period"),
+                    {"sensor_id": "2AyVAYXTf69", "start_date": valid_start, "end_date": valid_end},
+                    format="json",
+                )
+            self.assertEqual(resp_ok.status_code, 200)
 
         with patch("appSM.api.views.IpdUseCase") as mock_uc_cls:
             mock_uc_cls.return_value.periodo_eta.side_effect = HorizonExceededError("Horizonte > 3 meses")

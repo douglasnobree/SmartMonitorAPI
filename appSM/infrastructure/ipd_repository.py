@@ -13,6 +13,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from zoneinfo import ZoneInfo
 from decouple import config
 
+from appSM.domain.ipd import (
+    IPD_CYCLE_DAY,
+    cycle_bounds_for_month,
+    cycle_days_for_month,
+    date_to_cycle_competence,
+    series_to_cycle_competence,
+)
 from appSM.infrastructure.engine import get_engine
 from appSM.infrastructure.exceptions import DataNotFoundError
 
@@ -38,21 +45,22 @@ def _filter_by_daily_coverage(
     agg_df: pd.DataFrame,
     min_ratio: float,
     context_label: str,
+    cycle_day: int = IPD_CYCLE_DAY,
 ) -> pd.DataFrame:
-    """Descarta meses cuja cobertura de dias válidos observados seja inferior a `min_ratio`."""
+    """Descarta ciclos cuja cobertura de dias válidos observados seja inferior a `min_ratio`."""
     if agg_df.empty:
         return pd.DataFrame(columns=["reference_month", "macro_m3"])
 
-    days_in_month = agg_df["reference_month"].dt.days_in_month
-    coverage_ratio = agg_df["observed_days"] / days_in_month
+    days_in_cycle = agg_df["reference_month"].map(lambda m: cycle_days_for_month(m, cycle_day=cycle_day))
+    coverage_ratio = agg_df["observed_days"] / days_in_cycle
     below_mask = coverage_ratio < min_ratio
     for idx in agg_df.index[below_mask]:
         row = agg_df.loc[idx]
-        dim = int(days_in_month.loc[idx])
+        dim = int(days_in_cycle.loc[idx])
         obs_days = int(row["observed_days"])
         ratio = float(coverage_ratio.loc[idx])
         logger.warning(
-            "[IPD_COVERAGE] Mês descartado por cobertura diária insuficiente (%s): "
+            "[IPD_COVERAGE] Ciclo descartado por cobertura diária insuficiente (%s): "
             "mes=%s dias_observados=%d/%d (%.1f%% < %.1f%%).",
             context_label,
             row["reference_month"].strftime("%Y-%m"),
@@ -66,9 +74,10 @@ def _filter_by_daily_coverage(
     return valid
 
 
-def _current_local_month_start() -> pd.Timestamp:
-    """Retorna o primeiro dia do mês corrente no fuso `REPORT_TIME_ZONE`."""
-    return pd.Timestamp.now(tz=REPORT_TIME_ZONE).tz_localize(None).to_period("M").to_timestamp()
+def _current_local_month_start(cycle_day: int = IPD_CYCLE_DAY) -> pd.Timestamp:
+    """Retorna a competência do ciclo corrente em aberto no fuso `REPORT_TIME_ZONE`."""
+    now_local = pd.Timestamp.now(tz=REPORT_TIME_ZONE).tz_localize(None)
+    return date_to_cycle_competence(now_local, cycle_day=cycle_day)
 
 
 def _local_month_to_utc_naive(ts: pd.Timestamp) -> pd.Timestamp:
@@ -80,9 +89,10 @@ def _local_month_to_utc_naive(ts: pd.Timestamp) -> pd.Timestamp:
 class IpdRepository:
     """Acesso read-only às tabelas de macromedição, micromedição e sensores para o pipeline IPD."""
 
-    def __init__(self, engine=None, min_daily_coverage: float = MIN_DAILY_COVERAGE_RATIO):
+    def __init__(self, engine=None, min_daily_coverage: float = MIN_DAILY_COVERAGE_RATIO, cycle_day: int = IPD_CYCLE_DAY):
         self._engine = engine or get_engine()
         self._min_daily_coverage = min_daily_coverage
+        self._cycle_day = cycle_day
 
     def buscar_metadados_sensor(self, sensor_id: str) -> Optional[dict]:
         """Consulta metadados do sensor na tabela Sensor (com cache TTL 5 min)."""
@@ -143,12 +153,15 @@ class IpdRepository:
         return sensores
 
     def buscar_macro_mensal_sensor(self, sensor_id: str, inicio: pd.Timestamp, fim_exclusivo: pd.Timestamp) -> pd.DataFrame:
-        """Agrega leituras de SensorData por mês em America/Fortaleza (filtrando valor >= 0 e cobertura >= min_daily_coverage)."""
+        """Agrega leituras de SensorData por ciclo [18/(M-1), 18/M) em America/Fortaleza (valor >= 0 e cobertura >= min_daily_coverage)."""
         from django.core.cache import cache
 
-        cache_key = f"ipd:macro_sensor:{sensor_id}:{inicio:%Y-%m-%d}:{fim_exclusivo:%Y-%m-%d}:{self._min_daily_coverage:.2f}"
+        cache_key = f"ipd:macro_sensor:{sensor_id}:{inicio:%Y-%m-%d}:{fim_exclusivo:%Y-%m-%d}:{self._min_daily_coverage:.2f}:c{self._cycle_day}"
         if (cached := cache.get(cache_key)) is not None:
             return cached
+
+        cycle_sql_inicio, _ = cycle_bounds_for_month(inicio, cycle_day=self._cycle_day)
+        cycle_sql_fim, _ = cycle_bounds_for_month(fim_exclusivo, cycle_day=self._cycle_day)
 
         query = text(
             """
@@ -163,8 +176,8 @@ class IpdRepository:
         )
         df = self._read_sql(query, {
             "sensor_id": sensor_id,
-            "inicio": _local_month_to_utc_naive(inicio).to_pydatetime(),
-            "fim": _local_month_to_utc_naive(fim_exclusivo).to_pydatetime(),
+            "inicio": _local_month_to_utc_naive(cycle_sql_inicio).to_pydatetime(),
+            "fim": _local_month_to_utc_naive(cycle_sql_fim).to_pydatetime(),
         })
         if df.empty:
             return pd.DataFrame(columns=["reference_month", "macro_m3"])
@@ -174,25 +187,28 @@ class IpdRepository:
         df = df.dropna(subset=["local_dt", "Valor"])
         df = df.drop_duplicates(subset=["Data"], keep="last")
         df["local_day"] = df["local_dt"].dt.normalize()
-        df["reference_month"] = df["local_dt"].dt.to_period("M").dt.to_timestamp()
+        df["reference_month"] = series_to_cycle_competence(df["local_dt"], cycle_day=self._cycle_day)
         agg = (
             df.groupby("reference_month", as_index=False)
             .agg(macro_m3=("Valor", "sum"), observed_days=("local_day", "nunique"))
         )
         agg = agg.loc[(agg["reference_month"] >= inicio) & (agg["reference_month"] < fim_exclusivo)].reset_index(drop=True)
-        agg = _filter_by_daily_coverage(agg, self._min_daily_coverage, f"sensor={sensor_id}")
+        agg = _filter_by_daily_coverage(agg, self._min_daily_coverage, f"sensor={sensor_id}", cycle_day=self._cycle_day)
         cache.set(cache_key, agg, timeout=300)
         return agg
 
     def buscar_macro_mensal_global(
         self, unidade_id: int, inicio: pd.Timestamp, fim_exclusivo: pd.Timestamp, recurso_id: int = 1
     ) -> pd.DataFrame:
-        """Agrega RelatorioDiarioUnidade (valor_entrada) por mês para a unidade SISAR (datas locais)."""
+        """Agrega RelatorioDiarioUnidade (valor_entrada) por ciclo [18/(M-1), 18/M) para a unidade SISAR (datas locais)."""
         from django.core.cache import cache
 
-        cache_key = f"ipd:macro_global:{unidade_id}:{recurso_id}:{inicio:%Y-%m-%d}:{fim_exclusivo:%Y-%m-%d}:{self._min_daily_coverage:.2f}"
+        cache_key = f"ipd:macro_global:{unidade_id}:{recurso_id}:{inicio:%Y-%m-%d}:{fim_exclusivo:%Y-%m-%d}:{self._min_daily_coverage:.2f}:c{self._cycle_day}"
         if (cached := cache.get(cache_key)) is not None:
             return cached
+
+        cycle_sql_inicio, _ = cycle_bounds_for_month(inicio, cycle_day=self._cycle_day)
+        cycle_sql_fim, _ = cycle_bounds_for_month(fim_exclusivo, cycle_day=self._cycle_day)
 
         query = text(
             """
@@ -209,8 +225,8 @@ class IpdRepository:
         df = self._read_sql(query, {
             "unidade_id": unidade_id,
             "recurso_id": recurso_id,
-            "inicio": inicio.to_pydatetime(),
-            "fim": fim_exclusivo.to_pydatetime(),
+            "inicio": cycle_sql_inicio.to_pydatetime(),
+            "fim": cycle_sql_fim.to_pydatetime(),
         })
         if df.empty:
             raise DataNotFoundError("Nenhum registro de macromedicao global encontrado em RelatorioDiarioUnidade.")
@@ -219,7 +235,7 @@ class IpdRepository:
         if dt.dt.tz is not None:
             dt = dt.dt.tz_convert(REPORT_TIME_ZONE).dt.tz_localize(None)
         df["local_day"] = dt.dt.normalize()
-        df["reference_month"] = dt.dt.to_period("M").dt.to_timestamp()
+        df["reference_month"] = series_to_cycle_competence(dt, cycle_day=self._cycle_day)
         df["Valor"] = pd.to_numeric(df["Valor"], errors="coerce")
         df = df.dropna(subset=["local_day", "reference_month", "Valor"])
         # Proteção contra eventual duplicidade diária antes da soma mensal
@@ -229,14 +245,14 @@ class IpdRepository:
             .agg(macro_m3=("Valor", "sum"), observed_days=("local_day", "nunique"))
         )
         agg = agg.loc[(agg["reference_month"] >= inicio) & (agg["reference_month"] < fim_exclusivo)].reset_index(drop=True)
-        agg = _filter_by_daily_coverage(agg, self._min_daily_coverage, f"unidade={unidade_id}")
+        agg = _filter_by_daily_coverage(agg, self._min_daily_coverage, f"unidade={unidade_id}", cycle_day=self._cycle_day)
         if agg.empty:
             raise DataNotFoundError("Nenhum registro de macromedicao global encontrado em RelatorioDiarioUnidade.")
         cache.set(cache_key, agg, timeout=300)
         return agg
 
     def buscar_micro_mensal_sensor(self, sensor_id: str, inicio: pd.Timestamp, fim_exclusivo: pd.Timestamp) -> pd.DataFrame:
-        """Busca micromedição mensal em MicroMeasurement associada via Sensor.idDispositivo."""
+        """Busca micromedição mensal em MicroMeasurement associada via Sensor.idDispositivo (competência YYYY-MM-01 pareada 1:1 com ciclo [18/(M-1), 18/M))."""
         from django.core.cache import cache
 
         cache_key = f"ipd:micro_sensor:{sensor_id}:{inicio:%Y-%m-%d}:{fim_exclusivo:%Y-%m-%d}"
@@ -277,7 +293,7 @@ class IpdRepository:
     def buscar_micro_mensal_unidade(
         self, unidade_id: int, inicio: pd.Timestamp, fim_exclusivo: pd.Timestamp, recurso_id: int = 1
     ) -> pd.DataFrame:
-        """Busca micromedição mensal por sensor ativo da unidade para consolidação global."""
+        """Busca micromedição mensal por sensor ativo da unidade para consolidação global (competência YYYY-MM-01 pareada 1:1 com ciclo [18/(M-1), 18/M))."""
         from django.core.cache import cache
 
         cache_key = f"ipd:micro_unidade:{unidade_id}:{recurso_id}:{inicio:%Y-%m-%d}:{fim_exclusivo:%Y-%m-%d}"

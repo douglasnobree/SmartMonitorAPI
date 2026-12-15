@@ -13,14 +13,15 @@ Regras implementadas:
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Optional
 import pandas as pd
 
 from appSM.domain.outliers import tratar_outliers_modified_zscore
 
+IPD_CYCLE_DAY = 18
 MAX_HORIZON_MONTHS = 3
-MIN_PERIOD_DAYS = 30
+MIN_PERIOD_DAYS = 28
 MAX_PERIOD_MONTHS = 12
 
 
@@ -35,6 +36,51 @@ def _to_month_start(value: date | str | pd.Timestamp) -> pd.Timestamp:
     return ts.to_period("M").to_timestamp()
 
 
+def cycle_bounds_for_month(
+    reference_month: date | str | pd.Timestamp,
+    cycle_day: int = IPD_CYCLE_DAY,
+) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """Retorna (inicio_inclusivo, fim_exclusivo) do ciclo [18/(M-1), 18/M) para a competência."""
+    comp = _to_month_start(reference_month)
+    prev_month = comp - pd.DateOffset(months=1)
+    start = pd.Timestamp(year=prev_month.year, month=prev_month.month, day=cycle_day)
+    end_exclusive = pd.Timestamp(year=comp.year, month=comp.month, day=cycle_day)
+    return start, end_exclusive
+
+
+def cycle_days_for_month(
+    reference_month: date | str | pd.Timestamp,
+    cycle_day: int = IPD_CYCLE_DAY,
+) -> int:
+    """Retorna a quantidade exata de dias do ciclo [inicio, fim) (28, 29, 30 ou 31)."""
+    start, end_exclusive = cycle_bounds_for_month(reference_month, cycle_day=cycle_day)
+    return int((end_exclusive - start).days)
+
+
+def date_to_cycle_competence(
+    value: date | str | pd.Timestamp,
+    cycle_day: int = IPD_CYCLE_DAY,
+) -> pd.Timestamp:
+    """Mapeia uma data/timestamp local para a competência (YYYY-MM-01) do ciclo [18, 18)."""
+    ts = pd.Timestamp(value)
+    if pd.isna(ts):
+        raise ValueError(f"Data inválida para competência de ciclo: {value}")
+    comp = ts.to_period("M").to_timestamp()
+    if ts.day >= cycle_day:
+        comp = comp + pd.DateOffset(months=1)
+    return comp
+
+
+def series_to_cycle_competence(
+    dt_series: pd.Series,
+    cycle_day: int = IPD_CYCLE_DAY,
+) -> pd.Series:
+    """Versão vetorizada de `date_to_cycle_competence` para Series datetime local naive."""
+    month_start = dt_series.dt.to_period("M").dt.to_timestamp()
+    next_month_start = (dt_series.dt.to_period("M") + 1).dt.to_timestamp()
+    return month_start.where(dt_series.dt.day < cycle_day, next_month_start)
+
+
 def _month_diff(target: pd.Timestamp, base: pd.Timestamp) -> int:
     return (target.year - base.year) * 12 + (target.month - base.month)
 
@@ -42,8 +88,9 @@ def _month_diff(target: pd.Timestamp, base: pd.Timestamp) -> int:
 def validar_periodo_ipd(
     start_date: date | str | pd.Timestamp,
     end_date: date | str | pd.Timestamp,
+    cycle_day: int = IPD_CYCLE_DAY,
 ) -> tuple[date, date, pd.Timestamp, pd.Timestamp, list[pd.Timestamp]]:
-    """Valida a janela flexível de IPD (30 dias a 12 meses) e normaliza para competência mensal fechada."""
+    """Valida a janela flexível de IPD (28 dias a 12 ciclos) e normaliza para competência de ciclo [18, 18)."""
     start_ts = pd.Timestamp(start_date)
     if pd.isna(start_ts):
         raise ValueError(f"Data inicial inválida: {start_date}")
@@ -57,18 +104,44 @@ def validar_periodo_ipd(
     if start_d > end_d:
         raise ValueError("A data final (end_date) deve ser maior ou igual à data inicial (start_date).")
 
-    inclusive_days = (end_d - start_d).days + 1
-    if inclusive_days < MIN_PERIOD_DAYS:
+    is_canonical_cycle = start_d.day == cycle_day and end_d.day == cycle_day
+    if is_canonical_cycle:
+        span_days = (end_d - start_d).days
+        if span_days < MIN_PERIOD_DAYS:
+            raise ValueError(
+                f"O período mínimo permitido é de {MIN_PERIOD_DAYS} dias (informado: {span_days} dias)."
+            )
+        max_end = (pd.Timestamp(start_d) + pd.DateOffset(months=MAX_PERIOD_MONTHS)).date()
+        if end_d > max_end:
+            raise ValueError(f"O período máximo permitido é de {MAX_PERIOD_MONTHS} meses (1 ano).")
+        start_month = date_to_cycle_competence(start_d, cycle_day=cycle_day)
+        end_month = date_to_cycle_competence(end_d - timedelta(days=1), cycle_day=cycle_day)
+    else:
+        span_days = (end_d - start_d).days + 1
+        if span_days < MIN_PERIOD_DAYS:
+            raise ValueError(
+                f"O período mínimo permitido é de {MIN_PERIOD_DAYS} dias (informado: {span_days} dias)."
+            )
+        max_exclusive_end = (pd.Timestamp(start_d) + pd.DateOffset(months=MAX_PERIOD_MONTHS)).date()
+        if end_d >= max_exclusive_end:
+            raise ValueError(f"O período máximo permitido é de {MAX_PERIOD_MONTHS} meses (1 ano).")
+        is_calendar_closed = (
+            start_d.day == 1
+            and end_d == (_to_month_start(end_d) + pd.offsets.MonthEnd(0)).date()
+        )
+        if is_calendar_closed:
+            start_month = _to_month_start(start_d)
+            end_month = _to_month_start(end_d)
+        else:
+            start_month = date_to_cycle_competence(start_d, cycle_day=cycle_day)
+            effective_end = (end_d - timedelta(days=1)) if end_d.day == cycle_day else end_d
+            end_month = date_to_cycle_competence(effective_end, cycle_day=cycle_day)
+
+    if start_month > end_month:
         raise ValueError(
-            f"O período mínimo permitido é de {MIN_PERIOD_DAYS} dias (informado: {inclusive_days} dias)."
+            f"A competência inicial ({start_month:%Y-%m}) deve ser menor ou igual à final ({end_month:%Y-%m})."
         )
 
-    max_exclusive_end = (pd.Timestamp(start_d) + pd.DateOffset(months=MAX_PERIOD_MONTHS)).date()
-    if end_d >= max_exclusive_end:
-        raise ValueError(f"O período máximo permitido é de {MAX_PERIOD_MONTHS} meses (1 ano).")
-
-    start_month = _to_month_start(start_d)
-    end_month = _to_month_start(end_d)
     period_months = list(pd.date_range(start=start_month, end=end_month, freq="MS"))
     if len(period_months) > MAX_PERIOD_MONTHS:
         raise ValueError(
@@ -79,14 +152,17 @@ def validar_periodo_ipd(
     return start_d, end_d, start_month, end_month, period_months
 
 
-def _dates_normalized_to_closed_months(
+def _dates_normalized_to_closed_cycles(
     start_d: date,
     end_d: date,
     start_month: pd.Timestamp,
     end_month: pd.Timestamp,
+    cycle_day: int = IPD_CYCLE_DAY,
 ) -> bool:
-    """Indica se as datas solicitadas não coincidem exatamente com início/fim das competências mensais."""
-    return start_d != start_month.date() or end_d != (end_month + pd.offsets.MonthEnd(0)).date()
+    """Indica se as datas solicitadas não coincidem exatamente com o ciclo [18, 18) das competências."""
+    eff_start, _ = cycle_bounds_for_month(start_month, cycle_day=cycle_day)
+    _, eff_end = cycle_bounds_for_month(end_month, cycle_day=cycle_day)
+    return start_d != eff_start.date() or end_d != eff_end.date()
 
 
 def _filter_series_before(df: pd.DataFrame, cutoff_month: pd.Timestamp) -> pd.DataFrame:
@@ -357,8 +433,12 @@ def _build_eta_monthly_timeline(
         ipd_pct = _calculate_ipd_percent(macro_val, micro_val)
         loss_m3 = (macro_val - micro_val) if (macro_val is not None and micro_val is not None) else None
 
+        cycle_start, cycle_end = cycle_bounds_for_month(m)
+
         timeline[m] = {
             "referenceMonth": m.strftime("%Y-%m-%d"),
+            "cycleStartDate": cycle_start.strftime("%Y-%m-%d"),
+            "cycleEndDate": cycle_end.strftime("%Y-%m-%d"),
             "ipdPercent": round(ipd_pct, 2) if ipd_pct is not None else None,
             "macroVolumeM3": round(macro_val, 2) if macro_val is not None else None,
             "microVolumeM3": round(micro_val, 2) if micro_val is not None else None,
@@ -407,10 +487,13 @@ def projetar_ipd_mensal_eta(
     )
     point = timeline.get(target_ts)
     if point is None:
+        cycle_start, cycle_end = cycle_bounds_for_month(target_ts)
         return {
             "etaId": sensor_id,
             "etaName": eta_name,
             "referenceMonth": target_ts.strftime("%Y-%m-%d"),
+            "cycleStartDate": cycle_start.strftime("%Y-%m-%d"),
+            "cycleEndDate": cycle_end.strftime("%Y-%m-%d"),
             "ipdPercent": None,
             "macroVolumeM3": None,
             "microVolumeM3": None,
@@ -651,8 +734,11 @@ def projetar_ipd_mensal_global(
         "PROJECTED" if (macro_pt["macroSource"] == "PROJECTED_MM3" and realized_etas == 0) else "MIXED"
     )
 
+    cycle_start, cycle_end = cycle_bounds_for_month(target_ts)
     return {
         "referenceMonth": target_ts.strftime("%Y-%m-%d"),
+        "cycleStartDate": cycle_start.strftime("%Y-%m-%d"),
+        "cycleEndDate": cycle_end.strftime("%Y-%m-%d"),
         "ipdPercent": round(ipd_pct, 2) if ipd_pct is not None else None,
         "macroVolumeM3": round(macro_val, 2),
         "microVolumeM3": round(micro_total, 2),
@@ -740,8 +826,11 @@ def projetar_ipd_anual_global(
             projected_months += 1
 
         ipd_m = _calculate_ipd_percent(mac_m, micro_m)
+        cycle_start_ym, cycle_end_ym = cycle_bounds_for_month(ym)
         monthly_breakdown.append({
             "referenceMonth": ym.strftime("%Y-%m-%d"),
+            "cycleStartDate": cycle_start_ym.strftime("%Y-%m-%d"),
+            "cycleEndDate": cycle_end_ym.strftime("%Y-%m-%d"),
             "macroVolumeM3": round(mac_m, 2),
             "microVolumeM3": round(micro_m, 2),
             "ipdPercent": round(ipd_m, 2) if ipd_m is not None else None,
@@ -780,11 +869,15 @@ def _build_reference_period_meta(
     end_month: pd.Timestamp,
     total_cycle_months: int,
 ) -> dict[str, Any]:
+    eff_cycle_start, _ = cycle_bounds_for_month(start_month)
+    _, eff_cycle_end = cycle_bounds_for_month(end_month)
     return {
         "requestedStartDate": start_d.strftime("%Y-%m-%d"),
         "requestedEndDate": end_d.strftime("%Y-%m-%d"),
         "effectiveStartMonth": start_month.strftime("%Y-%m-%d"),
         "effectiveEndMonth": end_month.strftime("%Y-%m-%d"),
+        "effectiveCycleStartDate": eff_cycle_start.strftime("%Y-%m-%d"),
+        "effectiveCycleEndDate": eff_cycle_end.strftime("%Y-%m-%d"),
         "totalCycleMonths": total_cycle_months,
     }
 
@@ -835,8 +928,8 @@ def projetar_ipd_periodo_eta(
 
     if paired_valid < total_cycle_months:
         _append_unique(warnings, f"PARTIAL_PERIOD_CYCLE_{paired_valid}_OF_{total_cycle_months}_MONTHS")
-    if _dates_normalized_to_closed_months(start_d, end_d, start_month, end_month):
-        _append_unique(warnings, "DATES_NORMALIZED_TO_CLOSED_MONTHS")
+    if _dates_normalized_to_closed_cycles(start_d, end_d, start_month, end_month):
+        _append_unique(warnings, "DATES_NORMALIZED_TO_CLOSED_CYCLES")
 
     ipd_weighted = _calculate_ipd_percent(macro_total, micro_total)
     data_type = "REALIZED" if projected_months == 0 else ("PROJECTED" if realized_months == 0 else "MIXED")
@@ -936,8 +1029,11 @@ def projetar_ipd_periodo_global(
             projected_months += 1
 
         ipd_m = _calculate_ipd_percent(mac_m, micro_m)
+        cycle_start_pm, cycle_end_pm = cycle_bounds_for_month(pm)
         monthly_breakdown.append({
             "referenceMonth": pm.strftime("%Y-%m-%d"),
+            "cycleStartDate": cycle_start_pm.strftime("%Y-%m-%d"),
+            "cycleEndDate": cycle_end_pm.strftime("%Y-%m-%d"),
             "macroVolumeM3": round(mac_m, 2),
             "microVolumeM3": round(micro_m, 2),
             "ipdPercent": round(ipd_m, 2) if ipd_m is not None else None,
@@ -954,8 +1050,8 @@ def projetar_ipd_periodo_global(
     warnings: list[str] = []
     if paired_valid < total_cycle_months:
         _append_unique(warnings, f"PARTIAL_PERIOD_CYCLE_{paired_valid}_OF_{total_cycle_months}_MONTHS")
-    if _dates_normalized_to_closed_months(start_d, end_d, start_month, end_month):
-        _append_unique(warnings, "DATES_NORMALIZED_TO_CLOSED_MONTHS")
+    if _dates_normalized_to_closed_cycles(start_d, end_d, start_month, end_month):
+        _append_unique(warnings, "DATES_NORMALIZED_TO_CLOSED_CYCLES")
     inconsistent_balance = micro_total > macro_total
     if inconsistent_balance:
         _append_unique(warnings, "MICRO_EXCEEDS_MACRO_INCONSISTENCY")
