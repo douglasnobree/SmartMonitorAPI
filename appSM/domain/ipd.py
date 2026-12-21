@@ -174,6 +174,14 @@ def _filter_series_before(df: pd.DataFrame, cutoff_month: pd.Timestamp) -> pd.Da
     return filtered.loc[filtered["reference_month"] < cutoff_month].reset_index(drop=True)
 
 
+def _sanear_macro_mm3(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
+    """Retira o excesso diário antes do teste mensal, preservando o realizado."""
+    excesso = df.get("excesso_macro_m3", pd.Series(0.0, index=df.index)).fillna(0.0)
+    base = df.assign(macro_m3=df["macro_m3"] - excesso)
+    ajustada, mascara = tratar_outliers_modified_zscore(base, coluna="macro_m3")
+    return ajustada, mascara | (excesso > 0)
+
+
 def _compute_mm3(history_values: list[Optional[float]]) -> tuple[Optional[float], int]:
     """Calcula a média dos valores válidos disponíveis nos últimos 3 meses (Alternativa 2)."""
     window = [float(v) for v in history_values[-3:] if v is not None and pd.notna(v)]
@@ -274,7 +282,7 @@ def _build_eta_monthly_timeline(
                 )
 
     # Saneamento de outliers não-destrutivo via Modified Z-Score (substituição pela mediana na janela MM3)
-    df_macro_clean, macro_outlier_mask = tratar_outliers_modified_zscore(df, coluna="macro_m3", limiar=3.5)
+    df_macro_clean, macro_outlier_mask = _sanear_macro_mm3(df)
     df_micro_clean, micro_outlier_mask = tratar_outliers_modified_zscore(df, coluna="micro_m3", limiar=3.5)
 
     macro_mm3_by_month = {
@@ -614,7 +622,7 @@ def _project_global_macro_timeline(
             f"excede o limite operacional de {max_horizon} meses."
         )
 
-    df_macro_clean, macro_outlier_mask = tratar_outliers_modified_zscore(df, coluna="macro_m3", limiar=3.5)
+    df_macro_clean, macro_outlier_mask = _sanear_macro_mm3(df)
     macro_mm3_by_month = {
         row["reference_month"]: float(row["macro_m3"])
         for _, row in df_macro_clean.iterrows()
@@ -992,6 +1000,7 @@ def projetar_ipd_periodo_global(
     realized_months = 0
     projected_months = 0
     missing_months = 0
+    warnings: list[str] = []
     monthly_breakdown = []
 
     for pm in period_months:
@@ -1015,6 +1024,9 @@ def projetar_ipd_periodo_global(
             missing_months += 1
             continue
 
+        for warning in m_pt["warnings"]:
+            if warning in ("MACRO_OUTLIER_DETECTED", "OUTLIER_ADJUSTED_HISTORY_USED"):
+                _append_unique(warnings, warning)
         mac_m = float(m_pt["_raw_macro_m3"])
         macro_total += mac_m
         micro_total += micro_m
@@ -1047,7 +1059,6 @@ def projetar_ipd_periodo_global(
             f"Nenhum dado global pareado válido encontrado para o período {start_month:%Y-%m} a {end_month:%Y-%m}."
         )
 
-    warnings: list[str] = []
     if paired_valid < total_cycle_months:
         _append_unique(warnings, f"PARTIAL_PERIOD_CYCLE_{paired_valid}_OF_{total_cycle_months}_MONTHS")
     if _dates_normalized_to_closed_cycles(start_d, end_d, start_month, end_month):

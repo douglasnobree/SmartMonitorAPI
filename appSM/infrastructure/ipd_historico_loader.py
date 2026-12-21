@@ -87,9 +87,9 @@ def mesclar_serie_eta(
     )
 
     db_mac = (
-        db_macro_df[["reference_month", "macro_m3"]].rename(columns={"macro_m3": "macro_db"})
+        db_macro_df.reindex(columns=["reference_month", "macro_m3", "excesso_macro_m3"]).rename(columns={"macro_m3": "macro_db"})
         if not db_macro_df.empty
-        else pd.DataFrame(columns=["reference_month", "macro_db"])
+        else pd.DataFrame(columns=["reference_month", "macro_db", "excesso_macro_m3"])
     )
     db_mic = (
         db_micro_df[["reference_month", "micro_m3"]].rename(columns={"micro_m3": "micro_db"})
@@ -136,4 +136,4 @@ def mesclar_serie_eta(
     merged["micro_m3"] = merged["micro_db"].where(merged["micro_db"].notna() & (merged["micro_db"] > 0), None)
     merged["micro_source"] = merged["micro_m3"].apply(lambda v: "OPERATIONAL_DB" if pd.notna(v) else "MISSING")
 
-    return merged[["reference_month", "macro_m3", "micro_m3", "macro_source", "micro_source"]].sort_values("reference_month").reset_index(drop=True)
+    return merged[["reference_month", "macro_m3", "excesso_macro_m3", "micro_m3", "macro_source", "micro_source"]].sort_values("reference_month").reset_index(drop=True)
