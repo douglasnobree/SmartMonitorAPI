@@ -115,3 +115,19 @@ def sanear_historico_macromedicao(df_raw: pd.DataFrame) -> pd.DataFrame:
     df["status_macro"] = status_list
     df["data_origin"] = origin_list
     return df.sort_values(["sensor_id", "reference_month"]).reset_index(drop=True)
+
+
+def excesso_pico_diario(volumes: pd.Series) -> float:
+    """Estima o excesso de um possível acumulado de instalação no ciclo.
+
+    Exige sete outros dias positivos e compara também com o segundo maior
+    volume para preservar aumentos sustentados.
+    """
+    positivos = volumes[volumes > 0].sort_values(ascending=False)
+    if len(positivos) < 8:
+        return 0.0
+    pico = positivos.iloc[0]
+    mediana = positivos.iloc[1:].median()
+    if pico > 5 * mediana and pico > 3 * positivos.iloc[1]:
+        return float(pico - mediana)
+    return 0.0

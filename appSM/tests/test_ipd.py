@@ -28,6 +28,7 @@ from appSM.domain.ipd import (
     validar_periodo_ipd,
 )
 from appSM.domain.ipd_saneamento import (
+    excesso_pico_diario,
     resolve_sensor_id_from_planilha,
     sanear_historico_macromedicao,
 )
@@ -612,6 +613,43 @@ class IpdInfrastructureTests(SimpleTestCase):
         self.assertEqual(jul["micro_source"], "MISSING")
         self.assertEqual(aug["macro_m3"], 1100.0)
         self.assertEqual(aug["macro_source"], "OPERATIONAL_DB")
+
+    def test_pico_instalacao_corrige_apenas_projecao_global_e_eta(self):
+        cache.clear()
+        repo = IpdRepository(engine=MagicMock())
+        dias = pd.date_range("2026-09-18 12:00", periods=91)
+        leituras = pd.DataFrame({"Data": dias, "Valor": 1500.0})
+        leituras.loc[70, "Valor"] += 474717.39
+        inicio, fim = pd.Timestamp("2026-10-01"), pd.Timestamp("2027-01-01")
+        micro = pd.DataFrame({
+            "reference_month": pd.date_range(inicio, periods=3, freq="MS"),
+            "micro_m3": 33271.63,
+        })
+        with patch.object(repo, "_read_sql", side_effect=[leituras.copy(), leituras.copy()]):
+            macro = repo.buscar_macro_mensal_global(1, inicio, fim)
+            sensor = repo.buscar_macro_mensal_sensor("s1", inicio, fim)
+
+        self.assertAlmostEqual(macro.iloc[-1]["macro_m3"], 519717.39)
+        serie = mesclar_serie_eta(sensor, micro, pd.DataFrame(), "s1")
+        eta = projetar_ipd_mensal_eta(serie, "s1", "ETA", fim)
+        self.assertEqual(eta["macroVolumeM3"], 45500.0)
+        self.assertIn("OUTLIER_ADJUSTED_HISTORY_USED", eta["quality"]["warnings"])
+
+        resultado = projetar_ipd_periodo_global(
+            {"s1": serie}, macro, "2026-12-18", "2027-01-18", cutoff_month=fim
+        )
+        self.assertEqual(resultado["macroTotalM3"], 45500.0)
+        self.assertEqual(resultado["microTotalM3"], 33271.63)
+        self.assertIn("OUTLIER_ADJUSTED_HISTORY_USED", resultado["quality"]["warnings"])
+        realizado = projetar_ipd_periodo_global(
+            {"s1": serie}, macro, "2026-11-18", "2026-12-18", cutoff_month=fim
+        )
+        self.assertEqual(realizado["macroTotalM3"], 519717.39)
+
+    def test_pico_diario_preserva_regime_e_amostra_insuficiente(self):
+        for valores in ([10] * 7 + [500, 510], [10] * 6 + [0, 500], [10] * 10 + [50]):
+            with self.subTest(valores=valores):
+                self.assertEqual(excesso_pico_diario(pd.Series(valores)), 0.0)
 
     def test_repositorio_macro_sensor_converte_utc_e_filtra_mes_exclusivo(self):
         cache.clear()

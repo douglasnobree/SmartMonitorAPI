@@ -20,6 +20,7 @@ from appSM.domain.ipd import (
     date_to_cycle_competence,
     series_to_cycle_competence,
 )
+from appSM.domain.ipd_saneamento import excesso_pico_diario
 from appSM.infrastructure.engine import get_engine
 from appSM.infrastructure.exceptions import DataNotFoundError
 
@@ -39,6 +40,15 @@ def _to_local_naive(series: pd.Series) -> pd.Series:
 def _to_local_month(series: pd.Series) -> pd.Series:
     """Converte timestamps (assumidos UTC se naive) para início do mês em America/Fortaleza."""
     return _to_local_naive(series).dt.to_period("M").dt.to_timestamp()
+
+
+def _agregar_macro_por_ciclo(df: pd.DataFrame) -> pd.DataFrame:
+    diarios = df.groupby(["reference_month", "local_day"], as_index=False)["Valor"].sum()
+    return diarios.groupby("reference_month", as_index=False).agg(
+        macro_m3=("Valor", "sum"),
+        observed_days=("local_day", "size"),
+        excesso_macro_m3=("Valor", excesso_pico_diario),
+    )
 
 
 def _filter_by_daily_coverage(
@@ -70,7 +80,7 @@ def _filter_by_daily_coverage(
             min_ratio * 100.0,
         )
 
-    valid = agg_df.loc[~below_mask, ["reference_month", "macro_m3"]].reset_index(drop=True)
+    valid = agg_df.loc[~below_mask, ["reference_month", "macro_m3", "excesso_macro_m3"]].reset_index(drop=True)
     return valid
 
 
@@ -156,7 +166,7 @@ class IpdRepository:
         """Agrega leituras de SensorData por ciclo [18/(M-1), 18/M) em America/Fortaleza (valor >= 0 e cobertura >= min_daily_coverage)."""
         from django.core.cache import cache
 
-        cache_key = f"ipd:macro_sensor:{sensor_id}:{inicio:%Y-%m-%d}:{fim_exclusivo:%Y-%m-%d}:{self._min_daily_coverage:.2f}:c{self._cycle_day}"
+        cache_key = f"ipd:v2:macro_sensor:{sensor_id}:{inicio:%Y-%m-%d}:{fim_exclusivo:%Y-%m-%d}:{self._min_daily_coverage:.2f}:c{self._cycle_day}"
         if (cached := cache.get(cache_key)) is not None:
             return cached
 
@@ -188,10 +198,7 @@ class IpdRepository:
         df = df.drop_duplicates(subset=["Data"], keep="last")
         df["local_day"] = df["local_dt"].dt.normalize()
         df["reference_month"] = series_to_cycle_competence(df["local_dt"], cycle_day=self._cycle_day)
-        agg = (
-            df.groupby("reference_month", as_index=False)
-            .agg(macro_m3=("Valor", "sum"), observed_days=("local_day", "nunique"))
-        )
+        agg = _agregar_macro_por_ciclo(df)
         agg = agg.loc[(agg["reference_month"] >= inicio) & (agg["reference_month"] < fim_exclusivo)].reset_index(drop=True)
         agg = _filter_by_daily_coverage(agg, self._min_daily_coverage, f"sensor={sensor_id}", cycle_day=self._cycle_day)
         cache.set(cache_key, agg, timeout=300)
@@ -203,7 +210,7 @@ class IpdRepository:
         """Agrega RelatorioDiarioUnidade (valor_entrada) por ciclo [18/(M-1), 18/M) para a unidade SISAR (datas locais)."""
         from django.core.cache import cache
 
-        cache_key = f"ipd:macro_global:{unidade_id}:{recurso_id}:{inicio:%Y-%m-%d}:{fim_exclusivo:%Y-%m-%d}:{self._min_daily_coverage:.2f}:c{self._cycle_day}"
+        cache_key = f"ipd:v2:macro_global:{unidade_id}:{recurso_id}:{inicio:%Y-%m-%d}:{fim_exclusivo:%Y-%m-%d}:{self._min_daily_coverage:.2f}:c{self._cycle_day}"
         if (cached := cache.get(cache_key)) is not None:
             return cached
 
@@ -240,10 +247,7 @@ class IpdRepository:
         df = df.dropna(subset=["local_day", "reference_month", "Valor"])
         # Proteção contra eventual duplicidade diária antes da soma mensal
         df = df.drop_duplicates(subset=["local_day"], keep="last")
-        agg = (
-            df.groupby("reference_month", as_index=False)
-            .agg(macro_m3=("Valor", "sum"), observed_days=("local_day", "nunique"))
-        )
+        agg = _agregar_macro_por_ciclo(df)
         agg = agg.loc[(agg["reference_month"] >= inicio) & (agg["reference_month"] < fim_exclusivo)].reset_index(drop=True)
         agg = _filter_by_daily_coverage(agg, self._min_daily_coverage, f"unidade={unidade_id}", cycle_day=self._cycle_day)
         if agg.empty:
