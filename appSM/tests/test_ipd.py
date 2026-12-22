@@ -884,6 +884,27 @@ class IpdUseCaseTests(SimpleTestCase):
         self.assertEqual(fim_global_2026, pd.Timestamp("2026-12-01"))
         self.assertEqual(res_global_2026["operationalPeriod"]["projectedMonths"], 1)
 
+    def test_series_globais_separam_sensores_e_preservam_cobertura(self):
+        self.repo.buscar_sensores_unidade.return_value = [{"id": "b"}, {"id": "a"}]
+        inicio, fim = pd.Timestamp("2026-09-01"), pd.Timestamp("2026-12-01")
+        micro = pd.DataFrame([
+            ("b", inicio, 10.0),
+            ("c", inicio, 20.0),
+            ("b", pd.Timestamp("2026-10-01"), 30.0),
+        ], columns=["sensor_id", "reference_month", "micro_m3"])
+        self.repo.buscar_micro_mensal_unidade.return_value = micro
+
+        series = self.uc._build_unit_micro_series_map(1, 2, inicio, fim)
+
+        self.repo.buscar_micro_mensal_unidade.assert_called_once_with(1, inicio, fim, recurso_id=2)
+        self.assertEqual(list(series), ["a", "b", "c"])
+        self.assertTrue(series["a"].empty)
+        self.assertEqual(series["b"]["micro_m3"].tolist(), [10.0, 30.0])
+        self.assertEqual(series["c"]["micro_m3"].tolist(), [20.0])
+        self.assertTrue(series["b"]["macro_m3"].isna().all())
+        self.assertTrue(series["b"]["micro_source"].eq("OPERATIONAL_DB").all())
+        self.assertNotIn("macro_m3", micro)
+
     def test_logs_dados_utilizados_e_projecao_mm3_em_todos_cenarios(self):
         self.repo.buscar_macro_mensal_sensor.return_value = pd.DataFrame([
             {"reference_month": pd.Timestamp("2026-09-01"), "macro_m3": 10000.0},
@@ -901,17 +922,18 @@ class IpdUseCaseTests(SimpleTestCase):
             mensal_logs = "\n".join(cm_mensal.output)
             self.assertIn("[IPD_MM3] event=input_data scenario=mensal_eta", mensal_logs)
             self.assertIn("window=2024-12-01..2026-12-01", mensal_logs)
-            self.assertIn('"macro_m3": 10000.0', mensal_logs)
+            self.assertIn("merged_rows=3", mensal_logs)
+            self.assertNotIn("series=", mensal_logs)
             self.assertIn("[IPD_MM3] event=projection_generated scenario=mensal_eta", mensal_logs)
-            self.assertIn('"macroVolumeM3": 11000.0', mensal_logs)
+            self.assertIn("ipdPercent=", mensal_logs)
 
             with self.assertLogs("appSM.application.ipd_use_case", level="INFO") as cm_anual:
                 self.uc.anual_eta("2AyVAYXTf69", 2026)
             anual_logs = "\n".join(cm_anual.output)
             self.assertIn("[IPD_MM3] event=input_data scenario=anual_eta", anual_logs)
-            self.assertIn("series=", anual_logs)
+            self.assertNotIn("series=", anual_logs)
             self.assertIn("[IPD_MM3] event=projection_generated scenario=anual_eta", anual_logs)
-            self.assertIn('"ipdWeightedPercent":', anual_logs)
+            self.assertIn("ipdWeightedPercent=", anual_logs)
 
         self.repo.buscar_macro_mensal_global.return_value = pd.DataFrame([
             {"reference_month": pd.Timestamp("2026-09-01"), "macro_m3": 20000.0},
@@ -928,19 +950,19 @@ class IpdUseCaseTests(SimpleTestCase):
             self.uc.mensal_global(1, date(2026, 12, 8))
         global_m_logs = "\n".join(cm_global_m.output)
         self.assertIn("[IPD_MM3] event=input_data scenario=mensal_global", global_m_logs)
-        self.assertIn("global_macro=", global_m_logs)
-        self.assertIn("eta_micro=", global_m_logs)
+        self.assertIn("global_macro_rows=3", global_m_logs)
+        self.assertNotIn("eta_micro=", global_m_logs)
         self.assertIn("[IPD_MM3] event=projection_generated scenario=mensal_global", global_m_logs)
-        self.assertIn('"macroVolumeM3": 21000.0', global_m_logs)
+        self.assertIn("ipdPercent=", global_m_logs)
 
         with self.assertLogs("appSM.application.ipd_use_case", level="INFO") as cm_global_a:
             self.uc.anual_global(1, 2026)
         global_a_logs = "\n".join(cm_global_a.output)
         self.assertIn("[IPD_MM3] event=input_data scenario=anual_global", global_a_logs)
-        self.assertIn("global_macro=", global_a_logs)
-        self.assertIn("eta_micro=", global_a_logs)
+        self.assertIn("global_macro_rows=3", global_a_logs)
+        self.assertNotIn("eta_micro=", global_a_logs)
         self.assertIn("[IPD_MM3] event=projection_generated scenario=anual_global", global_a_logs)
-        self.assertIn('"ipdWeightedPercent":', global_a_logs)
+        self.assertIn("ipdWeightedPercent=", global_a_logs)
 
     def test_periodo_eta_e_global_janelas_logs_e_nao_encontrado(self):
         self.repo.buscar_macro_mensal_sensor.return_value = pd.DataFrame([
@@ -1064,11 +1086,11 @@ class IpdApiTests(APITestCase):
                 )
             self.assertEqual(resp.status_code, 200)
             ok_logs = "\n".join(cm_ok.output)
-            self.assertIn("[IPD_API] event=request_received route=", ok_logs)
-            self.assertIn("payload=", ok_logs)
+            self.assertEqual(len(cm_ok.output), 1)
+            self.assertNotIn("payload=", ok_logs)
             self.assertIn("[IPD_API] event=request_completed route=", ok_logs)
             self.assertIn("status=200", ok_logs)
-            self.assertIn('mm3_projection={"etaId": "2AyVAYXTf69", "ipdPercent": 35.0}', ok_logs)
+            self.assertNotIn("mm3_projection=", ok_logs)
 
         with patch("appSM.api.views.IpdUseCase") as mock_uc_cls:
             mock_uc_cls.return_value.mensal_global.side_effect = ConsumoNaoEncontrado("Sem dados")
