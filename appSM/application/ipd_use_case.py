@@ -4,7 +4,6 @@ Casos de uso do pipeline de projeção e consolidação de IPD (MM3 Indireta).
 
 from __future__ import annotations
 
-import json
 import logging
 from datetime import date
 from typing import Callable
@@ -30,69 +29,10 @@ from appSM.infrastructure.ipd_historico_loader import (
 from appSM.infrastructure.ipd_repository import (
     IpdRepository,
     _current_local_month_start,
-    _to_local_month,
 )
 from appSM.application.exceptions import ConsumoNaoEncontrado
 
 logger = logging.getLogger(__name__)
-
-
-def _to_json(data) -> str:
-    return json.dumps(data, ensure_ascii=False, default=str)
-
-
-def _clean_float(value) -> float | None:
-    if value is None or pd.isna(value):
-        return None
-    return round(float(value), 2)
-
-
-def _format_month(value) -> str:
-    return pd.Timestamp(value).strftime("%Y-%m")
-
-
-def _serialize_eta_series(df: pd.DataFrame) -> list[dict]:
-    if df.empty:
-        return []
-    return [
-        {
-            "month": _format_month(row["reference_month"]),
-            "macro_m3": _clean_float(row.get("macro_m3")),
-            "micro_m3": _clean_float(row.get("micro_m3")),
-            "macro_source": row.get("macro_source"),
-            "micro_source": row.get("micro_source"),
-        }
-        for _, row in df.iterrows()
-    ]
-
-
-def _serialize_global_macro(df: pd.DataFrame) -> list[dict]:
-    if df.empty:
-        return []
-    return [
-        {
-            "month": _format_month(row["reference_month"]),
-            "macro_m3": _clean_float(row.get("macro_m3")),
-        }
-        for _, row in df.iterrows()
-    ]
-
-
-def _serialize_eta_micro_map(eta_micro_map: dict[str, pd.DataFrame]) -> dict[str, list[dict]]:
-    return {
-        sensor_id: (
-            []
-            if df_eta.empty
-            else [
-                {
-                    "month": _format_month(row["reference_month"]),
-                    "micro_m3": _clean_float(row.get("micro_m3")),
-                }
-                for _, row in df_eta.iterrows()
-            ]
-        )
-        for sensor_id, df_eta in eta_micro_map.items()
-    }
 
 
 class IpdUseCase:
@@ -150,7 +90,7 @@ class IpdUseCase:
         if not serie.empty:
             serie = serie.loc[serie["reference_month"] < fim].reset_index(drop=True)
         logger.info(
-            "[IPD_MM3] event=input_data scenario=mensal_eta cycle_day=%d sensor_id=%s eta_name=%s reference_month=%s window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d series=%s",
+            "[IPD_MM3] event=input_data scenario=mensal_eta cycle_day=%d sensor_id=%s eta_name=%s reference_month=%s window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d",
             IPD_CYCLE_DAY,
             sensor_id,
             eta_name,
@@ -160,16 +100,15 @@ class IpdUseCase:
             len(db_macro),
             len(db_micro),
             len(serie),
-            _to_json(_serialize_eta_series(serie)),
         )
         if serie.empty:
             raise ConsumoNaoEncontrado(f"Nenhum dado encontrado para o sensor {sensor_id}.")
         result = projetar_ipd_mensal_eta(serie, sensor_id, eta_name, reference_month, max_horizon=MAX_HORIZON_MONTHS)
         logger.info(
-            "[IPD_MM3] event=projection_generated scenario=mensal_eta sensor_id=%s reference_month=%s projection=%s",
+            "[IPD_MM3] event=projection_generated scenario=mensal_eta sensor_id=%s reference_month=%s ipdPercent=%s",
             sensor_id,
             reference_month,
-            _to_json(result),
+            result["ipdPercent"],
         )
         return result
 
@@ -183,7 +122,7 @@ class IpdUseCase:
         if not serie.empty:
             serie = serie.loc[serie["reference_month"] < fim].reset_index(drop=True)
         logger.info(
-            "[IPD_MM3] event=input_data scenario=anual_eta cycle_day=%d sensor_id=%s eta_name=%s year=%d window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d series=%s",
+            "[IPD_MM3] event=input_data scenario=anual_eta cycle_day=%d sensor_id=%s eta_name=%s year=%d window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d",
             IPD_CYCLE_DAY,
             sensor_id,
             eta_name,
@@ -193,7 +132,6 @@ class IpdUseCase:
             len(db_macro),
             len(db_micro),
             len(serie),
-            _to_json(_serialize_eta_series(serie)),
         )
         if serie.empty:
             raise ConsumoNaoEncontrado(f"Nenhum dado encontrado para o sensor {sensor_id}.")
@@ -206,10 +144,10 @@ class IpdUseCase:
             cutoff_month=fim,
         )
         logger.info(
-            "[IPD_MM3] event=projection_generated scenario=anual_eta sensor_id=%s year=%d projection=%s",
+            "[IPD_MM3] event=projection_generated scenario=anual_eta sensor_id=%s year=%d ipdWeightedPercent=%s",
             sensor_id,
             year,
-            _to_json(result),
+            result["ipdWeightedPercent"],
         )
         return result
 
@@ -223,7 +161,7 @@ class IpdUseCase:
         if not serie.empty:
             serie = serie.loc[serie["reference_month"] < fim].reset_index(drop=True)
         logger.info(
-            "[IPD_MM3] event=input_data scenario=periodo_eta cycle_day=%d sensor_id=%s eta_name=%s start_date=%s end_date=%s window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d series=%s",
+            "[IPD_MM3] event=input_data scenario=periodo_eta cycle_day=%d sensor_id=%s eta_name=%s start_date=%s end_date=%s window=%s..%s db_macro_rows=%d db_micro_rows=%d merged_rows=%d",
             IPD_CYCLE_DAY,
             sensor_id,
             eta_name,
@@ -234,7 +172,6 @@ class IpdUseCase:
             len(db_macro),
             len(db_micro),
             len(serie),
-            _to_json(_serialize_eta_series(serie)),
         )
         if serie.empty:
             raise ConsumoNaoEncontrado(f"Nenhum dado encontrado para o sensor {sensor_id}.")
@@ -248,11 +185,11 @@ class IpdUseCase:
             cutoff_month=fim,
         )
         logger.info(
-            "[IPD_MM3] event=projection_generated scenario=periodo_eta sensor_id=%s start_date=%s end_date=%s projection=%s",
+            "[IPD_MM3] event=projection_generated scenario=periodo_eta sensor_id=%s start_date=%s end_date=%s ipdWeightedPercent=%s",
             sensor_id,
             start_date,
             end_date,
-            _to_json(result),
+            result["ipdWeightedPercent"],
         )
         return result
 
@@ -261,22 +198,22 @@ class IpdUseCase:
     ) -> dict[str, pd.DataFrame]:
         sensores = self.ipd_repo.buscar_sensores_unidade(unidade_id, recurso_id=recurso_id)
         micro_unit_df = self.ipd_repo.buscar_micro_mensal_unidade(unidade_id, inicio, fim, recurso_id=recurso_id)
-        sensor_ids = {s["id"] for s in sensores}
-        if not micro_unit_df.empty:
-            sensor_ids.update(micro_unit_df["sensor_id"].unique().tolist())
-
+        # Sensores ativos sem leituras também entram no denominador da cobertura.
+        columns = ["reference_month", "micro_m3", "macro_m3", "macro_source", "micro_source"]
         series_map: dict[str, pd.DataFrame] = {}
-        for sid in sorted(sensor_ids):
-            sub_micro = (
-                micro_unit_df.loc[micro_unit_df["sensor_id"] == sid, ["reference_month", "micro_m3"]].copy()
-                if not micro_unit_df.empty
-                else pd.DataFrame(columns=["reference_month", "micro_m3"])
+        if not micro_unit_df.empty:
+            micro = micro_unit_df[["sensor_id", "reference_month", "micro_m3"]].assign(
+                macro_m3=None, macro_source="MISSING", micro_source="OPERATIONAL_DB"
             )
-            sub_micro["macro_m3"] = None
-            sub_micro["macro_source"] = "MISSING"
-            sub_micro["micro_source"] = "OPERATIONAL_DB"
-            series_map[sid] = sub_micro
-        return series_map
+            series_map = {
+                sid: group
+                for sid, group in micro.groupby("sensor_id", sort=False, observed=True)[columns]
+            }
+        for sensor in sensores:
+            sid = sensor["id"]
+            if sid not in series_map:
+                series_map[sid] = pd.DataFrame(columns=columns)
+        return dict(sorted(series_map.items()))
 
     def mensal_global(self, unidade_id: int, reference_month: date, recurso_id: int = 1) -> dict:
         inicio, fim = self._monthly_history_window(reference_month)
@@ -286,7 +223,7 @@ class IpdUseCase:
             raise ConsumoNaoEncontrado(str(exc)) from exc
         eta_micro_map = self._build_unit_micro_series_map(unidade_id, recurso_id, inicio, fim)
         logger.info(
-            "[IPD_MM3] event=input_data scenario=mensal_global cycle_day=%d unidade_id=%s recurso_id=%s reference_month=%s window=%s..%s global_macro_rows=%d eta_sensors_count=%d global_macro=%s eta_micro=%s",
+            "[IPD_MM3] event=input_data scenario=mensal_global cycle_day=%d unidade_id=%s recurso_id=%s reference_month=%s window=%s..%s global_macro_rows=%d eta_sensors_count=%d",
             IPD_CYCLE_DAY,
             unidade_id,
             recurso_id,
@@ -295,18 +232,16 @@ class IpdUseCase:
             fim.strftime("%Y-%m-%d"),
             len(global_macro),
             len(eta_micro_map),
-            _to_json(_serialize_global_macro(global_macro)),
-            _to_json(_serialize_eta_micro_map(eta_micro_map)),
         )
         if not eta_micro_map:
             raise ConsumoNaoEncontrado(f"Nenhum sensor/micromedição encontrado para unidade {unidade_id}.")
         result = projetar_ipd_mensal_global(eta_micro_map, global_macro, reference_month, max_horizon=MAX_HORIZON_MONTHS)
         logger.info(
-            "[IPD_MM3] event=projection_generated scenario=mensal_global unidade_id=%s recurso_id=%s reference_month=%s projection=%s",
+            "[IPD_MM3] event=projection_generated scenario=mensal_global unidade_id=%s recurso_id=%s reference_month=%s ipdPercent=%s",
             unidade_id,
             recurso_id,
             reference_month,
-            _to_json(result),
+            result["ipdPercent"],
         )
         return result
 
@@ -318,7 +253,7 @@ class IpdUseCase:
             raise ConsumoNaoEncontrado(str(exc)) from exc
         eta_micro_map = self._build_unit_micro_series_map(unidade_id, recurso_id, inicio, fim)
         logger.info(
-            "[IPD_MM3] event=input_data scenario=anual_global cycle_day=%d unidade_id=%s recurso_id=%s year=%d window=%s..%s global_macro_rows=%d eta_sensors_count=%d global_macro=%s eta_micro=%s",
+            "[IPD_MM3] event=input_data scenario=anual_global cycle_day=%d unidade_id=%s recurso_id=%s year=%d window=%s..%s global_macro_rows=%d eta_sensors_count=%d",
             IPD_CYCLE_DAY,
             unidade_id,
             recurso_id,
@@ -327,8 +262,6 @@ class IpdUseCase:
             fim.strftime("%Y-%m-%d"),
             len(global_macro),
             len(eta_micro_map),
-            _to_json(_serialize_global_macro(global_macro)),
-            _to_json(_serialize_eta_micro_map(eta_micro_map)),
         )
         if not eta_micro_map:
             raise ConsumoNaoEncontrado(f"Nenhum sensor/micromedição encontrado para unidade {unidade_id}.")
@@ -340,11 +273,11 @@ class IpdUseCase:
             cutoff_month=fim,
         )
         logger.info(
-            "[IPD_MM3] event=projection_generated scenario=anual_global unidade_id=%s recurso_id=%s year=%d projection=%s",
+            "[IPD_MM3] event=projection_generated scenario=anual_global unidade_id=%s recurso_id=%s year=%d ipdWeightedPercent=%s",
             unidade_id,
             recurso_id,
             year,
-            _to_json(result),
+            result["ipdWeightedPercent"],
         )
         return result
 
@@ -358,7 +291,7 @@ class IpdUseCase:
             raise ConsumoNaoEncontrado(str(exc)) from exc
         eta_micro_map = self._build_unit_micro_series_map(unidade_id, recurso_id, inicio, fim)
         logger.info(
-            "[IPD_MM3] event=input_data scenario=periodo_global cycle_day=%d unidade_id=%s recurso_id=%s start_date=%s end_date=%s window=%s..%s global_macro_rows=%d eta_sensors_count=%d global_macro=%s eta_micro=%s",
+            "[IPD_MM3] event=input_data scenario=periodo_global cycle_day=%d unidade_id=%s recurso_id=%s start_date=%s end_date=%s window=%s..%s global_macro_rows=%d eta_sensors_count=%d",
             IPD_CYCLE_DAY,
             unidade_id,
             recurso_id,
@@ -368,8 +301,6 @@ class IpdUseCase:
             fim.strftime("%Y-%m-%d"),
             len(global_macro),
             len(eta_micro_map),
-            _to_json(_serialize_global_macro(global_macro)),
-            _to_json(_serialize_eta_micro_map(eta_micro_map)),
         )
         if not eta_micro_map:
             raise ConsumoNaoEncontrado(f"Nenhum sensor/micromedição encontrado para unidade {unidade_id}.")
@@ -382,11 +313,11 @@ class IpdUseCase:
             cutoff_month=fim,
         )
         logger.info(
-            "[IPD_MM3] event=projection_generated scenario=periodo_global unidade_id=%s recurso_id=%s start_date=%s end_date=%s projection=%s",
+            "[IPD_MM3] event=projection_generated scenario=periodo_global unidade_id=%s recurso_id=%s start_date=%s end_date=%s ipdWeightedPercent=%s",
             unidade_id,
             recurso_id,
             start_date,
             end_date,
-            _to_json(result),
+            result["ipdWeightedPercent"],
         )
         return result

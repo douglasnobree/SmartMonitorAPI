@@ -520,26 +520,15 @@ class _IpdBaseView(_V2BaseView):
         validated_data, error_response = self._validate_payload(request)
         if error_response is not None:
             return error_response
-        payload_json = json.dumps(validated_data, ensure_ascii=False, default=str)
-        logger.info(
-            "[IPD_API] event=request_received route=%s payload=%s",
-            request.path,
-            payload_json,
-        )
         try:
             result = runner(IpdUseCase(), validated_data)
-            logger.info(
-                "[IPD_API] event=request_completed route=%s status=200 payload=%s mm3_projection=%s",
-                request.path,
-                payload_json,
-                json.dumps(result, ensure_ascii=False, default=str),
-            )
+            logger.info("[IPD_API] event=request_completed route=%s status=200", request.path)
             return JsonResponse(result, status=status.HTTP_200_OK)
         except (ConsumoNaoEncontrado, DispositivoNaoEncontrado) as exc:
             logger.warning(
                 "[IPD_API] event=request_failed route=%s status=404 payload=%s error=%s",
                 request.path,
-                payload_json,
+                json.dumps(validated_data, ensure_ascii=False, default=str),
                 exc,
             )
             return JsonResponse({"error": str(exc)}, status=status.HTTP_404_NOT_FOUND)
@@ -547,7 +536,7 @@ class _IpdBaseView(_V2BaseView):
             logger.warning(
                 "[IPD_API] event=request_failed route=%s status=422 payload=%s error=%s",
                 request.path,
-                payload_json,
+                json.dumps(validated_data, ensure_ascii=False, default=str),
                 exc,
             )
             return JsonResponse({"error": str(exc)}, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
@@ -555,7 +544,7 @@ class _IpdBaseView(_V2BaseView):
             logger.exception(
                 "[IPD_API] event=request_failed route=%s status=500 payload=%s error=%s",
                 request.path,
-                payload_json,
+                json.dumps(validated_data, ensure_ascii=False, default=str),
                 exc,
             )
             return JsonResponse({"error": "Erro interno."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
